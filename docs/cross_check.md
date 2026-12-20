@@ -2,6 +2,8 @@
 
 The two programs use independent Python and C++ engines with a shared input/configuration contract and output schema.
 
+**Scope of the results below.** They were produced with version 0.1.0. Since then the Python engine holds the long and short books at their set size by default, sells closed positions out in full, nets short-term gains and losses for `lt_only` investors and allows for solver rounding in the stage-2 check. Python now needs `--set exposure.book_rule=ceiling` for a matched run. The other three changes are not in the C++ engine, so small differences are expected. The tables have not been re-run.
+
 ## Synthetic data agreement
 
 The generators use the same seed, xoshiro256** random stream, Box–Muller normal draws and documented draw order.
@@ -48,7 +50,7 @@ For reproducible paired runs, select Python's direct OSQP backend. The Clarabel 
 Generate identical synthetic data or use the same local data directory in the two engines. From Python:
 
 ```powershell
-.\.venv\Scripts\python.exe -m talsopt run --backend osqp --data data/synth_small --config examples/base.json --set run.end_date=2016-12-08 --out out/matched
+.\.venv\Scripts\python.exe -m talsopt run --backend osqp --data data/synth_small --config examples/base.json --set run.end_date=2016-12-08 --set exposure.book_rule=ceiling --out out/matched
 ```
 
 From C++:

@@ -12,7 +12,6 @@ class LossRecord:
     loss_per_share: float
     hold_days: int
     was_lt: bool
-    rate_used: float
 
 
 def optimizer_flags(ledger, asset, day):
@@ -33,7 +32,7 @@ def optimizer_flags(ledger, asset, day):
     return add, blocked[0], blocked[1], lookback
 
 
-def wash_on_close(ledger, lot, quantity, loss, day, rate, was_lt):
+def wash_on_close(ledger, lot, quantity, loss, day, was_lt):
     if not ledger.cfg["tax"]["wash_sale"]:
         return quantity
     W = ledger.cfg["tax"]["wash_window_days"]
@@ -59,7 +58,7 @@ def wash_on_close(ledger, lot, quantity, loss, day, rate, was_lt):
         remaining -= matched
     if remaining > 1e-10:
         ledger.loss_records.append(
-            LossRecord(lot.asset, lot.is_short, day, remaining, loss, holding, was_lt, rate)
+            LossRecord(lot.asset, lot.is_short, day, remaining, loss, holding, was_lt)
         )
     return remaining
 
@@ -84,7 +83,7 @@ def wash_on_open(ledger, lot, day):
             ledger.counters.lt_loss -= loss
         else:
             ledger.counters.st_loss -= loss
-        tax = record.rate_used * loss
+        tax = ledger.capital_tax_on(loss, record.was_lt, record.sale_day)
         ledger.tax_account -= tax
         ledger.counters.capital_tax += tax
         ledger.counters.wash += loss

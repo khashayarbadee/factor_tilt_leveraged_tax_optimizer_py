@@ -38,3 +38,13 @@ Review the tax-model assumptions and recorded solver diagnostics before drawing 
 - Documentation commit: 37bb811
 - Full local pytest suite: 31 passed; additional hygiene and comparison-tool unit tests passed; Ruff check passed.
 - Fresh local clone: a new Python 3.13 environment installed the pinned requirements and editable package using the README commands. Fast test suite: 26 passed, 5 extended tests deselected. Synthetic generation, validation and repository hygiene passed.
+
+## Changes after version 0.1.0 (2026-12-20)
+
+- A target that is effectively zero now sells the whole position, so leftover cents can no longer fix a stock to one side.
+- New key `exposure.book_rule`, default `required`: the long and short books are held at their set sizes. `ceiling` keeps the earlier behaviour.
+- The `lt_only` investor nets short-term gains and losses within each calendar year before any loss is valued at the long-term rate.
+- The stage-2 bound check allows for solver rounding.
+- The 250/150 example has wider position limits so the book fits the 50-asset synthetic set.
+- Scenario snapshots were regenerated for the new behaviour. Two older tests (replication, tracking-error calibration) now set a 100/0 book, because a required short book cannot copy the benchmark.
+

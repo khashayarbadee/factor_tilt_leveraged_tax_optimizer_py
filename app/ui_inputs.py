@@ -79,7 +79,7 @@ def sidebar_config(ds):
         with st.expander(group, expanded=group in ("Signal and tilt", "Risk and exposure")):
             if group == "Risk and exposure":
                 st.selectbox(
-                    "Leverage preset (maximum long / short)",
+                    "Leverage preset (long / short)",
                     list(LEVERAGE),
                     index=1,
                     key="leverage",

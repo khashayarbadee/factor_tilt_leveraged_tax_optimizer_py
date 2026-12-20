@@ -58,6 +58,7 @@ def test_replication_and_liquidation():
         {
             "run": {"end_date": iso_from_days(ds.dates[251]), "start_mode": "cash"},
             "tilt": {"strength": 0},
+            "exposure": {"long_max": 1, "short_max": 0},
             "tax": {"aversion": 0, "wash_sale": False},
             "costs": {
                 "spread_mult": 0,
@@ -82,7 +83,12 @@ def test_tilt_calibration():
     from talsopt.calibrate import calibrate_tilt
 
     ds = generate("small")
-    cfg = resolve_config({"tilt": {"mode": "te_target", "te_target": 0.02}})
+    cfg = resolve_config(
+        {
+            "tilt": {"mode": "te_target", "te_target": 0.02},
+            "exposure": {"long_max": 1, "short_max": 0},
+        }
+    )
     m, te, warning = calibrate_tilt(ds, cfg, 0)
     assert not warning
     assert te == pytest.approx(0.02, abs=1e-4)

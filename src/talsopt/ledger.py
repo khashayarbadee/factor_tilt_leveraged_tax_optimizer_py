@@ -4,9 +4,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .dates import iso_from_days
 from .lots import Lot, LotBook
 from .model import benchmark_weights, borrow_vector
-from .tax import effective_policy, gain_per_share, is_long_term, loss_rate, order_lots, rates_for
+from .tax import effective_policy, gain_per_share, is_long_term, order_lots, rates_for
 from .wash import wash_on_close, wash_on_open
 
 
@@ -48,6 +49,7 @@ class Ledger:
         self.book = LotBook(ds.n)
         self.loss_records = []
         self.counters = Counters()
+        self.st_net = {}  # calendar year -> net short-term gain, kept for lt_only investors
         mode, day = cfg["run"]["start_mode"], ds.dates[first]
         if mode == "appreciated":
             for i, dollars in enumerate(self.cash * benchmark_weights(ds, first)):
@@ -93,6 +95,28 @@ class Ledger:
     def rates(self, t):
         return rates_for(self.ds.dates[t], self.cfg, self.schedule)
 
+    def short_term_net(self, day):
+        return self.st_net.get(int(iso_from_days(day)[:4]), 0.0)
+
+    def capital_tax_on(self, gain, long_term, day):
+        """Tax change from a gain realized on `day` (negative for a loss).
+
+        A wash sale that reverses an earlier loss passes it back as a gain dated at that sale.
+        """
+        rates = rates_for(day, self.cfg, self.schedule)
+        if long_term:
+            return rates.lt * gain
+        if self.cfg["tax"]["investor_type"] != "lt_only":
+            return rates.st * gain
+
+        def year_tax(net):  # a net gain is short-term; a net loss offsets long-term gains
+            return rates.st * max(net, 0.0) + rates.lt * min(net, 0.0)
+
+        year = int(iso_from_days(day)[:4])
+        before = self.st_net.get(year, 0.0)
+        self.st_net[year] = before + gain
+        return year_tax(before + gain) - year_tax(before)
+
     def accrue_interest_and_borrow(self, t):
         c = self.cfg["costs"]
         rate = c["cash_rate_annual"]
@@ -117,14 +141,17 @@ class Ledger:
     def close_position(self, asset, quantity, t):
         price, day, rates = self.ds.close[t, asset], self.ds.dates[t], self.rates(t)
         policy, investor = effective_policy(self.cfg), self.cfg["tax"]["investor_type"]
-        remaining = min(abs(self.book.position_shares(asset)), max(0, quantity))
+        held = abs(self.book.position_shares(asset))
+        remaining = min(held, max(0, quantity))
+        everything = remaining >= held  # close every lot in full, free of rounding residue
         # Allocate the entire disposition before matching replacement shares.
         # Quantities being disposed of cannot become replacements for one another.
         disposals = []
-        for lot in order_lots(self.book.lots(asset), price, day, policy, rates, investor):
-            if remaining <= 1e-10:
+        st_net = self.short_term_net(day)
+        for lot in order_lots(self.book.lots(asset), price, day, policy, rates, investor, st_net):
+            if remaining <= 1e-10 and not everything:
                 break
-            closed = min(remaining, lot.shares)
+            closed = lot.shares if everything else min(remaining, lot.shares)
             disposals.append((lot, closed))
             lot.shares -= closed
             lot.capacity = min(lot.capacity, lot.shares)
@@ -134,21 +161,20 @@ class Ledger:
             gain = gain_per_share(lot, price)
             lt = is_long_term(lot, day)
             if gain < 0:
-                rate = loss_rate(lot, day, rates, investor)
-                recognized = wash_on_close(self, lot, closed, -gain, day, rate, lt)
+                recognized = wash_on_close(self, lot, closed, -gain, day, lt)
                 amount = -gain * recognized
                 if lt:
                     self.counters.lt_loss += amount
                 else:
                     self.counters.st_loss += amount
-                tax = -rate * amount
+                tax = self.capital_tax_on(-amount, lt, day)
             else:
                 amount = gain * closed
                 if lt:
                     self.counters.lt_gain += amount
                 else:
                     self.counters.st_gain += amount
-                tax = (rates.lt if lt else rates.st) * amount
+                tax = self.capital_tax_on(amount, lt, day)
             self.tax_account -= tax
             self.counters.capital_tax += tax
             self.cash += (-1 if lot.is_short else 1) * price * closed

@@ -85,6 +85,10 @@ def resolve_config(partial=None, overrides=()) -> Config:
     if not errors:
         if cfg["exposure"]["net_min"] > cfg["exposure"]["net_max"]:
             errors.append("exposure.net_min must be <= net_max")
+        e = cfg["exposure"]
+        net = e["long_max"] - e["short_max"]
+        if e["book_rule"] == "required" and not e["net_min"] - 1e-9 <= net <= e["net_max"] + 1e-9:
+            errors.append("A required book needs long_max - short_max between net_min and net_max")
         start, end = cfg["run"]["start_date"], cfg["run"]["end_date"]
         if start and end and start > end:
             errors.append("run.start_date must be <= end_date")

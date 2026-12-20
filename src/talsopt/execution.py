@@ -13,9 +13,15 @@ def execute(ledger, t, nav, weights, liquidate=False):
     target = np.array(weights, copy=True)
     target[(old > 0) & (target < 0)] = 0.0
     target[(old < 0) & (target > 0)] = 0.0
+    # A solver returns tiny numbers where it means zero. Under a dollar (or a millionth
+    # of NAV) is no position.
+    target[np.abs(target) * nav < max(1.0, 1e-6 * nav)] = 0.0
     delta = (target - w0) * nav / ds.close[t]
     if not liquidate:
         delta[np.abs(delta * ds.close[t]) < 1] = 0
+    # Sell out exactly: leftover cents would keep the stock on its old side for good.
+    closing = (target == 0) & (old != 0)
+    delta[closing] = -old[closing]
     alpha = np.sign(old)
     reducing = alpha * delta < 0
     kappa = kappa_vector(ds, ledger.cfg)

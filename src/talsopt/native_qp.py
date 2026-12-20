@@ -10,7 +10,7 @@ import numpy as np
 import osqp
 from scipy import sparse
 
-from .qp import QpResult, variable_bounds, violation
+from .qp import BOOK_PENALTY, EXIT_PENALTY, QpResult, variable_bounds, violation
 
 
 def build_matrices(inp, signs):
@@ -25,7 +25,9 @@ def build_matrices(inp, signs):
         5 * n + k,
         5 * n + k + L,
     )
-    total = z + int(inp.fin_spread > 0)
+    required = inp.long_min > 0 or inp.short_min > 0
+    u = z + int(inp.fin_spread > 0)  # shortfall of the long and short books
+    total = u + 2 * required
     diagonal = np.zeros(total)
     diagonal[w : w + n] = inp.delta * inp.gamma * inp.D
     diagonal[g : g + n] = inp.q
@@ -39,6 +41,10 @@ def build_matrices(inp, signs):
     linear[p : p + n] = inp.eps
     linear[m : m + n] = inp.delta * inp.f + inp.eps
     linear[s : s + L] = inp.gamma_tax * inp.lot_T
+    if inp.exit_names is not None:
+        linear[w : w + n] += EXIT_PENALTY * inp.sig * inp.exit_names
+    if required:
+        linear[u : u + 2] = BOOK_PENALTY
     if inp.fin_spread > 0:
         linear[z] = inp.delta * inp.fin_spread
     constant = inp.delta * float(inp.alpha @ inp.wb) + 0.5 * inp.delta * inp.gamma * float(
@@ -98,6 +104,11 @@ def build_matrices(inp, signs):
         row(-np.inf, inp.turnover_max, [(g + i, 0.5) for i in range(n)])
     if inp.fin_spread > 0:
         row(-np.inf, 1, net + [(z, -1)])
+    if required:
+        longs = [(w + i, 1) for i in range(n) if inp.sig[i] > 0] + [(p + i, 1) for i in range(n)]
+        shorts = [(w + i, -1) for i in range(n) if inp.sig[i] < 0] + [(m + i, 1) for i in range(n)]
+        row(inp.long_min, np.inf, longs + [(u, 1)])
+        row(inp.short_min, np.inf, shorts + [(u + 1, 1)])
     lo = np.zeros(total)
     hi = np.full(total, np.inf)
     lo[w : w + n], hi[w : w + n], hi[a : a + n], hi[p : p + n], hi[m : m + n], hi[s : s + L] = (

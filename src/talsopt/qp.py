@@ -7,6 +7,12 @@ import cvxpy as cp
 import numpy as np
 from scipy import sparse
 
+# Cost per unit of NAV for missing a required book size. It is far above any trading cost,
+# tax or risk trade-off, so the books are met whenever the other limits allow it.
+BOOK_PENALTY = 10.0
+# Cost per unit of NAV of a holding marked to be sold to free room for the other book.
+EXIT_PENALTY = 5.0
+
 
 @dataclass
 class QpInputs:
@@ -42,6 +48,9 @@ class QpInputs:
     block_add: np.ndarray
     block_open_long: np.ndarray
     block_open_short: np.ndarray
+    long_min: float = 0.0  # required book sizes; 0 leaves long_max/short_max as ceilings only
+    short_min: float = 0.0
+    exit_names: np.ndarray | None = None  # holdings to sell to make room for the other book
 
     @property
     def n(self):
@@ -148,6 +157,7 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
         constraints.extend([active >= -inp.sector_active_max, active <= inp.sector_active_max])
     if inp.turnover_max is not None:
         constraints.append(0.5 * cp.sum(g) <= inp.turnover_max)
+    required = inp.long_min > 0 or inp.short_min > 0
     objective = (
         -inp.delta * (inp.alpha @ (w - inp.wb))
         + 0.5 * inp.delta * inp.gamma * (inp.sigma @ cp.square(y) + inp.D @ cp.square(w - inp.wb))
@@ -156,6 +166,14 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
         + 0.5 * inp.q @ cp.square(g)
         + inp.eps * (long + short)
     )
+    if required:
+        shortfall = cp.Variable(2, nonneg=True)
+        constraints.extend(
+            [long + shortfall[0] >= inp.long_min, short + shortfall[1] >= inp.short_min]
+        )
+        objective += BOOK_PENALTY * cp.sum(shortfall)
+    if inp.exit_names is not None and inp.exit_names.any():
+        objective += EXIT_PENALTY * ((inp.sig * inp.exit_names) @ w)
     if L:
         constraints.extend([s >= 0, s <= hi_s])
         objective += inp.gamma_tax * (inp.lot_T @ s)
@@ -177,7 +195,7 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
         problem.solve(**options)
     except cp.error.SolverError:
         return QpResult("other", solve_ms=(perf_counter() - start) * 1000)
-    n_vars = 5 * n + k + L + int(inp.fin_spread > 0)
+    n_vars = 5 * n + k + L + int(inp.fin_spread > 0) + 2 * required
     n_rows = (
         k
         + 2 * n
@@ -185,6 +203,7 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
         + len(np.unique(inp.sector))
         + int(inp.turnover_max is not None)
         + int(inp.fin_spread > 0)
+        + 2 * required
         + n_vars
     )
     elapsed = (perf_counter() - start) * 1000

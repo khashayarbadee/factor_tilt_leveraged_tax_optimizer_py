@@ -20,6 +20,27 @@ from .qp import violation
 from .report import HEADERS, make_result
 from .schema import validate_dataset
 
+BOOK_TOL = 0.005  # a book this far below its required size is reported
+BOOK_WARNING = "book is short of the required"
+
+
+def _limit_warning(ds, cfg, first):
+    """Say so up front when position limits cannot hold the required books."""
+    e = cfg["exposure"]
+    if e["book_rule"] != "required":
+        return None
+    shorts = 0
+    if e["short_max"] > 0:
+        shorts = int(np.ceil(e["short_max"] / max(e["max_pos_short"], 1e-12) - 1e-9))
+    # Give the short book the stocks with the least room on the long side.
+    long_room = np.sort(np.maximum(e["max_pos_long"], 1.5 * benchmark_weights(ds, first)))
+    if shorts < ds.n and long_room[shorts:].sum() >= e["long_max"] - 1e-9:
+        return None
+    return (
+        f"Position limits ({e['max_pos_long']:.0%} long, {e['max_pos_short']:.0%} short) are too "
+        f"small for a {e['long_max']:.0%}/{e['short_max']:.0%} book on {ds.n} stocks; raise them"
+    )
+
 
 @dataclass
 class Benchmark:
@@ -103,6 +124,12 @@ def _rebalance(ds, cfg, ledger, t, first, multiplier, rows, backend, tie_breaker
     day = iso_from_days(ds.dates[t])
     for i in np.flatnonzero((np.abs(inp.w0) > 1e-9) | (np.abs(w) > 1e-9)):
         rows["weights"].append([day, ds.asset_ids[i], inp.w0[i], w[i], inp.wb[i]])
+    long, short = float(np.maximum(w, 0).sum()), float(np.maximum(-w, 0).sum())
+    if long < inp.long_min - BOOK_TOL or short < inp.short_min - BOOK_TOL:
+        warnings.append(
+            f"{day}: {BOOK_WARNING} {inp.long_min:.0%}/{inp.short_min:.0%} "
+            f"(held {long:.1%}/{short:.1%})"
+        )
     viol = max(violation(inp, w), res.qp.max_violation)
     if viol > 1e-5:
         warnings.append(f"{day}: largest constraint violation {viol:.6g}")
@@ -114,8 +141,8 @@ def _rebalance(ds, cfg, ledger, t, first, multiplier, rows, backend, tie_breaker
             res.f2,
             tracking_error(ds, w, inp.wb),
             float(ds.X[:, 0] @ w),
-            float(np.maximum(w, 0).sum()),
-            float(np.maximum(-w, 0).sum()),
+            long,
+            short,
             int((res.signs == 1).sum()),
             int((res.signs == -1).sum()),
             float(np.abs(w - inp.w0).sum() / 2),
@@ -149,6 +176,7 @@ def _summary(ds, cfg, rows, pre, post, scale, te, warnings, elapsed):
             "trades": len(rows["trades"]),
             "relaxed_fallback": sum(r[1] == "relaxed_fallback" for r in logs),
             "failed_hold": sum(r[1] == "failed_hold" for r in logs),
+            "book_short": sum(BOOK_WARNING in w for w in warnings),
         },
         "timing": {
             "total_s": elapsed,
@@ -184,6 +212,9 @@ def run_backtest(ds, cfg, progress=None, *, backend="clarabel", tie_breaker=1e-6
         else initial,
     )
     m, te, warnings = cfg["tilt"]["strength"], None, []
+    limit_warning = _limit_warning(ds, cfg, first)
+    if limit_warning:
+        warnings.append(limit_warning)
     if cfg["tilt"]["mode"] == "te_target":
         m, te, warning = calibrate_tilt(ds, cfg, first, backend)
         if warning:

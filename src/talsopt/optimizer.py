@@ -6,6 +6,13 @@ import numpy as np
 
 from .qp import QpResult, solve_qp
 
+# Stage 2 restricts stage 1, so its objective cannot truly be lower. Allow for solver rounding.
+BOUND_TOL = 1e-7
+
+
+def _breaks_bound(second, first):
+    return second.objective < first.objective - BOUND_TOL * max(1.0, abs(first.objective))
+
 
 @dataclass
 class RebalanceResult:
@@ -70,12 +77,12 @@ def _once(inp, cfg, backend):
     signs = guess_signs(inp, first)
     second = solve_qp(inp, signs, **kw)
     ms2 = second.solve_ms
-    if not second.ok or second.objective < first.objective - 1e-9:
+    if not second.ok or _breaks_bound(second, first):
         closed = np.bincount(inp.lot_asset, weights=first.s, minlength=inp.n)
         signs[np.abs(closed - first.a) <= 1e-4] = 0
         second = solve_qp(inp, signs, **kw)
         ms2 += second.solve_ms
-    if not second.ok or second.objective < first.objective - 1e-9:
+    if not second.ok or _breaks_bound(second, first):
         return RebalanceResult(
             "relaxed_fallback",
             first.w,
