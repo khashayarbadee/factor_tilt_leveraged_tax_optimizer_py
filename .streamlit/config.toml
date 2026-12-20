@@ -1,0 +1,14 @@
+[browser]
+gatherUsageStats = false
+
+[server]
+address = "127.0.0.1"
+enableCORS = true
+enableXsrfProtection = true
+
+[theme]
+primaryColor = "#146A67"
+backgroundColor = "#F8FAFC"
+secondaryBackgroundColor = "#EDF3F4"
+textColor = "#1C2B39"
+font = "sans serif"

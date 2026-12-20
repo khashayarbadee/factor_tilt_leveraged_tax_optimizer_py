@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "talsopt"
+version = "0.1.0"
+description = "Tax-aware long/short factor tilt optimizer and research backtester"
+requires-python = ">=3.12,<3.14"
+dependencies = ["numpy==2.5.5", "scipy==1.18.1", "pandas==3.1.2", "cvxpy==1.9.4", "clarabel==0.11.1", "osqp==1.1.3"]
+
+[project.scripts]
+talsopt = "talsopt.cli:main"
+
+[tool.setuptools.package-data]
+talsopt = ["config_spec.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = ["slow: extended experiment"]
+
+[tool.ruff]
+line-length = 100

@@ -1,0 +1,165 @@
+"""Daily cash, tax-lot and wash-sale accounting."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .lots import Lot, LotBook
+from .model import benchmark_weights, borrow_vector
+from .tax import effective_policy, gain_per_share, is_long_term, loss_rate, order_lots, rates_for
+from .wash import wash_on_close, wash_on_open
+
+
+@dataclass
+class Counters:
+    st_gain: float = 0.0
+    lt_gain: float = 0.0
+    st_loss: float = 0.0
+    lt_loss: float = 0.0
+    wash: float = 0.0
+    capital_tax: float = 0.0
+    dividend_tax: float = 0.0
+    trading_cost: float = 0.0
+    borrow_cost: float = 0.0
+
+    def values(self):
+        return np.array(
+            [
+                self.st_gain,
+                self.lt_gain,
+                self.st_loss,
+                self.lt_loss,
+                self.wash,
+                self.capital_tax,
+                self.dividend_tax,
+            ]
+        )
+
+    def net_loss(self):
+        return self.st_loss + self.lt_loss - self.st_gain - self.lt_gain
+
+
+class Ledger:
+    def __init__(self, ds, cfg, first=0, schedule=None):
+        self.ds, self.cfg = ds, cfg
+        self.schedule = ds.tax_schedule if schedule is None else schedule
+        self.cash = float(cfg["run"]["initial_nav"])
+        self.tax_account = 0.0
+        self.book = LotBook(ds.n)
+        self.loss_records = []
+        self.counters = Counters()
+        mode, day = cfg["run"]["start_mode"], ds.dates[first]
+        if mode == "appreciated":
+            for i, dollars in enumerate(self.cash * benchmark_weights(ds, first)):
+                price = ds.close[first, i]
+                self.book.add(
+                    Lot(
+                        i,
+                        dollars / price,
+                        False,
+                        price / (1 + cfg["run"]["embedded_gain"]),
+                        day - 800,
+                        day - 800,
+                        0,
+                    )
+                )
+            self.cash = 0.0
+        elif mode == "file":
+            if not ds.lots_init:
+                raise ValueError("File start requires lots_init.csv")
+            for lot in ds.lots_init:
+                if lot.acquire_day > day:
+                    raise ValueError("Initial lot acquisition is after start date")
+                self.book.add(
+                    Lot(
+                        lot.asset,
+                        abs(lot.shares),
+                        lot.shares < 0,
+                        lot.basis,
+                        lot.acquire_day,
+                        lot.acquire_day,
+                        0,
+                    )
+                )
+            self.cash -= float(self.positions() @ ds.close[first])
+        self.borrow = borrow_vector(ds, cfg)
+
+    def positions(self):
+        return np.array([self.book.position_shares(i) for i in range(self.ds.n)])
+
+    def nav(self, t):
+        return float(self.cash + self.positions() @ self.ds.close[t])
+
+    def rates(self, t):
+        return rates_for(self.ds.dates[t], self.cfg, self.schedule)
+
+    def accrue_interest_and_borrow(self, t):
+        c = self.cfg["costs"]
+        rate = c["cash_rate_annual"]
+        self.cash += (
+            self.cash * (rate + (c["financing_spread_annual"] if self.cash < 0 else 0)) / 252
+        )
+        self.tax_account += self.tax_account * rate / 252
+        cost = float(self.borrow @ (np.maximum(-self.positions(), 0) * self.ds.close[t - 1])) / 252
+        self.cash -= cost
+        self.counters.borrow_cost += cost
+
+    def apply_dividends(self, t):
+        paid = self.positions() * self.ds.dividend[t]
+        self.cash += float(paid.sum())
+        rates = self.rates(t)
+        tax = float(np.maximum(paid, 0).sum() * rates.div)
+        if self.cfg["tax"]["deduct_short_dividends"]:
+            tax += float(np.minimum(paid, 0).sum() * rates.st)
+        self.tax_account -= tax
+        self.counters.dividend_tax += tax
+
+    def close_position(self, asset, quantity, t):
+        price, day, rates = self.ds.close[t, asset], self.ds.dates[t], self.rates(t)
+        policy, investor = effective_policy(self.cfg), self.cfg["tax"]["investor_type"]
+        remaining = min(abs(self.book.position_shares(asset)), max(0, quantity))
+        # Allocate the entire disposition before matching replacement shares.
+        # Quantities being disposed of cannot become replacements for one another.
+        disposals = []
+        for lot in order_lots(self.book.lots(asset), price, day, policy, rates, investor):
+            if remaining <= 1e-10:
+                break
+            closed = min(remaining, lot.shares)
+            disposals.append((lot, closed))
+            lot.shares -= closed
+            lot.capacity = min(lot.capacity, lot.shares)
+            remaining -= closed
+        self.book.remove_empty(asset)
+        for lot, closed in disposals:
+            gain = gain_per_share(lot, price)
+            lt = is_long_term(lot, day)
+            if gain < 0:
+                rate = loss_rate(lot, day, rates, investor)
+                recognized = wash_on_close(self, lot, closed, -gain, day, rate, lt)
+                amount = -gain * recognized
+                if lt:
+                    self.counters.lt_loss += amount
+                else:
+                    self.counters.st_loss += amount
+                tax = -rate * amount
+            else:
+                amount = gain * closed
+                if lt:
+                    self.counters.lt_gain += amount
+                else:
+                    self.counters.st_gain += amount
+                tax = (rates.lt if lt else rates.st) * amount
+            self.tax_account -= tax
+            self.counters.capital_tax += tax
+            self.cash += (-1 if lot.is_short else 1) * price * closed
+        self.book.remove_empty(asset)
+
+    def open_position(self, asset, signed_shares, t):
+        if abs(signed_shares) <= 1e-10:
+            return
+        day, price = self.ds.dates[t], self.ds.close[t, asset]
+        lot = Lot(asset, abs(signed_shares), signed_shares < 0, price, day, day, abs(signed_shares))
+        self.book.add(lot)
+        self.cash -= signed_shares * price
+        wash_on_open(self, lot, day)
+        self.book.remove_empty(asset)
