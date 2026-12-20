@@ -48,3 +48,9 @@ Review the tax-model assumptions and recorded solver diagnostics before drawing 
 - The 250/150 example has wider position limits so the book fits the 50-asset synthetic set.
 - Scenario snapshots were regenerated for the new behaviour. Two older tests (replication, tracking-error calibration) now set a 100/0 book, because a required short book cannot copy the benchmark.
 
+## Monthly engine (2026-12-20)
+
+- Monthly simulation on a changing stock list with mergers, spin-offs, delistings and special payments in the tax lots.
+- Monthly factor risk model (market beta, 12 industries, four style scores, size, size cubed, specific volatility) with no look-ahead.
+- A rebalance that is infeasible only because of the turnover limit now lifts that limit and says so (both engines).
+- Tests on made-up data: an untaxed passive run reproduces the benchmark, later data does not change earlier trades.

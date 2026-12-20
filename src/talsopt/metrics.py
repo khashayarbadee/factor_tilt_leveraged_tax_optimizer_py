@@ -3,10 +3,10 @@
 import numpy as np
 
 
-def compute_metrics(equity, trades, logs, counters, initial, max_loss):
+def compute_metrics(equity, trades, logs, counters, initial, max_loss, periods_per_year=252):
     # Equity rows share report.HEADERS order.
     e = np.array([r[1:10] for r in equity], dtype=float)
-    years = (len(e) - 1) / 252
+    years = (len(e) - 1) / periods_per_year
     nav, after, bench, bench_after = e[:, 0], e[:, 2], e[:, 3], e[:, 4]
 
     def cagr(x):
@@ -16,7 +16,7 @@ def compute_metrics(equity, trades, logs, counters, initial, max_loss):
         return np.diff(x) / x[:-1]
 
     def sample_std(x):
-        return float(np.std(x, ddof=1) * np.sqrt(252)) if len(x) > 1 else 0.0
+        return float(np.std(x, ddof=1) * np.sqrt(periods_per_year)) if len(x) > 1 else 0.0
 
     pre, post, bp, ba = [cagr(x) for x in (nav, after, bench, bench_after)]
     excess = pre - bp if pre is not None and bp is not None else None

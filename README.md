@@ -13,6 +13,7 @@ The sister GitHub repository for the C++ implementation is `factor_tilt_leverage
 - [Step-by-step demonstration](docs/walkthrough.md)
 - [Mathematical formulation and worked examples](docs/model.md)
 - [CSV input schema and data preparation](docs/data_contract.md)
+- [Monthly engine: changing stock list, corporate actions, dated risk model](docs/monthly_engine.md)
 - [Cross-implementation verification](docs/cross_check.md)
 - [Performance measurements](docs/benchmarks.md)
 
@@ -87,7 +88,7 @@ For paired runs, Python's direct OSQP backend uses the same sparse variable and 
 
 ## Scope and assumptions
 
-Fractional shares, a fixed universe and fixed benchmark share counts, daily complete prices and dividends, static factor covariance and specific risk, and immediate use of realized loss credits. Dynamic membership, corporate actions, detailed household tax rules, loss carryforwards and live order execution require further modeling. With `exposure.book_rule` set to `required` the long and short books are held at their configured sizes whenever the other limits allow; with `ceiling` they are upper limits only. Infeasible rebalances and residual tracking-error-cap breaches appear in the diagnostics.
+Fractional shares and immediate use of realized loss credits. The daily engine uses a fixed universe and fixed benchmark share counts, complete daily prices and dividends, and a static factor covariance and specific risk. Changing membership, corporate actions and a dated risk model are handled by the [monthly engine](docs/monthly_engine.md). Detailed household tax rules, loss carryforwards and live order execution require further modeling. With `exposure.book_rule` set to `required` the long and short books are held at their configured sizes whenever the other limits allow; with `ceiling` they are upper limits only. Infeasible rebalances and residual tracking-error-cap breaches appear in the diagnostics.
 
 ## Research references
 

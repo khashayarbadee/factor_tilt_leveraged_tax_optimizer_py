@@ -129,17 +129,38 @@ class Ledger:
         self.counters.borrow_cost += cost
 
     def apply_dividends(self, t):
-        paid = self.positions() * self.ds.dividend[t]
+        self.receive_dividends(self.positions() * self.ds.dividend[t], self.ds.dates[t])
+
+    def receive_dividends(self, paid, day):
         self.cash += float(paid.sum())
-        rates = self.rates(t)
+        rates = rates_for(day, self.cfg, self.schedule)
         tax = float(np.maximum(paid, 0).sum() * rates.div)
         if self.cfg["tax"]["deduct_short_dividends"]:
             tax += float(np.minimum(paid, 0).sum() * rates.st)
         self.tax_account -= tax
         self.counters.dividend_tax += tax
 
-    def close_position(self, asset, quantity, t):
-        price, day, rates = self.ds.close[t, asset], self.ds.dates[t], self.rates(t)
+    def realize(self, gain, long_term, day):
+        """Book a realized gain (negative for a loss) and its tax."""
+        counters = self.counters
+        if gain >= 0:
+            if long_term:
+                counters.lt_gain += gain
+            else:
+                counters.st_gain += gain
+        elif long_term:
+            counters.lt_loss -= gain
+        else:
+            counters.st_loss -= gain
+        tax = self.capital_tax_on(gain, long_term, day)
+        self.tax_account -= tax
+        counters.capital_tax += tax
+
+    def close_position(self, asset, quantity, t, price=None, day=None):
+        """Close up to `quantity` shares, at the date's close unless a price and day are given."""
+        price = self.ds.close[t, asset] if price is None else price
+        day = self.ds.dates[t] if day is None else day
+        rates = rates_for(day, self.cfg, self.schedule)
         policy, investor = effective_policy(self.cfg), self.cfg["tax"]["investor_type"]
         held = abs(self.book.position_shares(asset))
         remaining = min(held, max(0, quantity))
@@ -160,23 +181,10 @@ class Ledger:
         for lot, closed in disposals:
             gain = gain_per_share(lot, price)
             lt = is_long_term(lot, day)
-            if gain < 0:
-                recognized = wash_on_close(self, lot, closed, -gain, day, lt)
-                amount = -gain * recognized
-                if lt:
-                    self.counters.lt_loss += amount
-                else:
-                    self.counters.st_loss += amount
-                tax = self.capital_tax_on(-amount, lt, day)
+            if gain < 0:  # only the part not caught by the wash-sale rule
+                self.realize(gain * wash_on_close(self, lot, closed, -gain, day, lt), lt, day)
             else:
-                amount = gain * closed
-                if lt:
-                    self.counters.lt_gain += amount
-                else:
-                    self.counters.st_gain += amount
-                tax = self.capital_tax_on(amount, lt, day)
-            self.tax_account -= tax
-            self.counters.capital_tax += tax
+                self.realize(gain * closed, lt, day)
             self.cash += (-1 if lot.is_short else 1) * price * closed
         self.book.remove_empty(asset)
 

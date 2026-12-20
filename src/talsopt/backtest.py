@@ -1,6 +1,6 @@
 """Daily portfolio simulation with a single-period optimizer at each rebalance."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 
 import numpy as np
@@ -15,7 +15,7 @@ from .io_csv import read_tax_schedule
 from .ledger import Ledger
 from .metrics import compute_metrics
 from .model import alpha_vector, benchmark_weights, tracking_error
-from .optimizer import optimize_rebalance
+from .optimizer import TURNOVER_LIFTED, optimize_rebalance
 from .qp import violation
 from .report import HEADERS, make_result
 from .schema import validate_dataset
@@ -24,7 +24,7 @@ BOOK_TOL = 0.005  # a book this far below its required size is reported
 BOOK_WARNING = "book is short of the required"
 
 
-def _limit_warning(ds, cfg, first):
+def _limit_warning(wb, cfg):
     """Say so up front when position limits cannot hold the required books."""
     e = cfg["exposure"]
     if e["book_rule"] != "required":
@@ -33,12 +33,12 @@ def _limit_warning(ds, cfg, first):
     if e["short_max"] > 0:
         shorts = int(np.ceil(e["short_max"] / max(e["max_pos_short"], 1e-12) - 1e-9))
     # Give the short book the stocks with the least room on the long side.
-    long_room = np.sort(np.maximum(e["max_pos_long"], 1.5 * benchmark_weights(ds, first)))
-    if shorts < ds.n and long_room[shorts:].sum() >= e["long_max"] - 1e-9:
+    long_room = np.sort(np.maximum(e["max_pos_long"], 1.5 * wb))
+    if shorts < len(wb) and long_room[shorts:].sum() >= e["long_max"] - 1e-9:
         return None
     return (
         f"Position limits ({e['max_pos_long']:.0%} long, {e['max_pos_short']:.0%} short) are too "
-        f"small for a {e['long_max']:.0%}/{e['short_max']:.0%} book on {ds.n} stocks; raise them"
+        f"small for a {e['long_max']:.0%}/{e['short_max']:.0%} book on {len(wb)} stocks; raise them"
     )
 
 
@@ -124,6 +124,12 @@ def _rebalance(ds, cfg, ledger, t, first, multiplier, rows, backend, tie_breaker
     day = iso_from_days(ds.dates[t])
     for i in np.flatnonzero((np.abs(inp.w0) > 1e-9) | (np.abs(w) > 1e-9)):
         rows["weights"].append([day, ds.asset_ids[i], inp.w0[i], w[i], inp.wb[i]])
+    _log_rebalance(rows, warnings, day, inp, res, w, cost, tracking_error(ds, w, inp.wb))
+
+
+def _log_rebalance(rows, warnings, day, inp, res, w, cost, te_exante):
+    if TURNOVER_LIFTED in res.warning:
+        inp = replace(inp, turnover_max=None)  # not a limit that month
     long, short = float(np.maximum(w, 0).sum()), float(np.maximum(-w, 0).sum())
     if long < inp.long_min - BOOK_TOL or short < inp.short_min - BOOK_TOL:
         warnings.append(
@@ -139,8 +145,8 @@ def _rebalance(ds, cfg, ledger, t, first, multiplier, rows, backend, tie_breaker
             res.status,
             res.f1,
             res.f2,
-            tracking_error(ds, w, inp.wb),
-            float(ds.X[:, 0] @ w),
+            te_exante,
+            float(inp.X[:, 0] @ w),
             long,
             short,
             int((res.signs == 1).sum()),
@@ -212,7 +218,7 @@ def run_backtest(ds, cfg, progress=None, *, backend="clarabel", tie_breaker=1e-6
         else initial,
     )
     m, te, warnings = cfg["tilt"]["strength"], None, []
-    limit_warning = _limit_warning(ds, cfg, first)
+    limit_warning = _limit_warning(benchmark_weights(ds, first), cfg)
     if limit_warning:
         warnings.append(limit_warning)
     if cfg["tilt"]["mode"] == "te_target":

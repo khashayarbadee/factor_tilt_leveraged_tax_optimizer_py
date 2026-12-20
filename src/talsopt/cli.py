@@ -8,8 +8,11 @@ from .backtest import run_backtest
 from .bench import benchmark
 from .config import load_config
 from .io_csv import load_dataset, write_dataset
+from .monthly_backtest import run_monthly_backtest
+from .monthly_data import is_monthly_folder, load_monthly_data
 from .report import write_run
 from .synth import PRESETS, generate
+from .synth_monthly import write_monthly_data
 
 
 def main(argv=None):
@@ -21,6 +24,11 @@ def main(argv=None):
     gen.add_argument("--seed", type=int, default=42)
     gen.add_argument("--ic-true", type=float, default=0.05)
     gen.add_argument("--out", required=True)
+    monthly = sub.add_parser("gen-monthly", help="Generate synthetic monthly data")
+    monthly.add_argument("--stocks", type=int, default=120)
+    monthly.add_argument("--months", type=int, default=60)
+    monthly.add_argument("--seed", type=int, default=42)
+    monthly.add_argument("--out", required=True)
     validate = sub.add_parser("validate-data", help="Validate a local dataset")
     validate.add_argument("--data", required=True)
     run = sub.add_parser("run", help="Run a tax-aware backtest")
@@ -41,13 +49,24 @@ def main(argv=None):
             data = generate(args.preset, args.seed, args.ic_true)
             write_dataset(data, args.out)
             print(f"Generated {data.n} assets, {data.T} trading dates")
+        elif args.command == "gen-monthly":
+            write_monthly_data(args.out, args.stocks, args.months, args.seed)
+            print(f"Generated {args.months} months in {args.out}")
         elif args.command == "validate-data":
-            data = load_dataset(args.data)
-            print(f"Valid: {data.n} assets, {data.T} trading dates")
+            if is_monthly_folder(args.data):
+                data = load_monthly_data(args.data)
+                print(f"Valid: {data.n} assets, {data.T} months")
+            else:
+                data = load_dataset(args.data)
+                print(f"Valid: {data.n} assets, {data.T} trading dates")
         elif args.command == "run":
             cfg = load_config(args.config, args.set)
-            data = load_dataset(args.data)
-            result = run_backtest(data, cfg, backend=args.backend)
+            if is_monthly_folder(args.data):
+                data = load_monthly_data(args.data)
+                result = run_monthly_backtest(data, cfg, backend=args.backend)
+            else:
+                data = load_dataset(args.data)
+                result = run_backtest(data, cfg, backend=args.backend)
             write_run(result, args.out)
             print(json.dumps(result.summary["pre_liquidation"], indent=2))
         else:

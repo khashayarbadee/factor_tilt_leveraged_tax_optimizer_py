@@ -6,7 +6,8 @@ from .dates import iso_from_days
 from .model import impact_q, kappa_vector
 
 
-def execute(ledger, t, nav, weights, liquidate=False):
+def execute(ledger, t, nav, weights, liquidate=False, costs=None):
+    """Trade to `weights`. `costs` is (linear, impact) per asset when the data has its own."""
     ds = ledger.ds
     old = ledger.positions()
     w0 = old * ds.close[t] / nav
@@ -24,8 +25,9 @@ def execute(ledger, t, nav, weights, liquidate=False):
     delta[closing] = -old[closing]
     alpha = np.sign(old)
     reducing = alpha * delta < 0
-    kappa = kappa_vector(ds, ledger.cfg)
-    q = impact_q(ds, ledger.cfg, nav, t)
+    if costs is None:
+        costs = kappa_vector(ds, ledger.cfg), impact_q(ds, ledger.cfg, nav, t)
+    kappa, q = costs
     rows = []
     total_cost = 0.0
     for i in list(np.flatnonzero(reducing)) + list(np.flatnonzero(~reducing & (delta != 0))):

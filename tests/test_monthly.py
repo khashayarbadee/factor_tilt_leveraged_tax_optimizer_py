@@ -1,0 +1,259 @@
+import json
+
+import numpy as np
+import pytest
+
+from talsopt.cli import main
+from talsopt.config import resolve_config
+from talsopt.corporate_actions import (
+    capital_gain_distribution,
+    cash_with_stock_kept,
+    merger,
+    reduce_basis,
+    spin_off,
+)
+from talsopt.factor_risk_model import FactorRiskModel
+from talsopt.ledger import Ledger
+from talsopt.lots import Lot
+from talsopt.monthly_backtest import _Prices, run_monthly_backtest
+from talsopt.monthly_data import RETURNS, STOCKS, load_monthly_data
+from talsopt.schema import DatasetError
+from talsopt.synth_monthly import monthly_frames, write_monthly_data
+
+TODAY = 20000
+# Index members at their weights: no tilt, shorts, trading costs or taxes.
+PASSIVE = {
+    "tilt": {"strength": 0},
+    "exposure": {
+        "long_max": 1.0,
+        "short_max": 0,
+        "net_min": 0.999999,
+        "net_max": 1.0,
+        "beta_tol": 5,
+        "sector_active_max": 1,
+        "turnover_max": 100,
+        "participation_max": 1000,
+        "max_pos_long": 1,
+        "book_rule": "ceiling",
+    },
+    "costs": {"spread_mult": 0, "impact_coeff": 0},
+    "tax": {"st_rate": 0, "lt_rate": 0, "div_rate": 0, "aversion": 0, "wash_sale": False},
+    "risk": {"aversion": 1000},
+}
+TILTED = {"exposure": {"max_pos_long": 0.08}}
+
+
+@pytest.fixture(scope="module")
+def folder(tmp_path_factory):
+    return write_monthly_data(tmp_path_factory.mktemp("monthly"), stocks=60, months=30, seed=7)
+
+
+@pytest.fixture(scope="module")
+def data(folder):
+    return load_monthly_data(folder)
+
+
+def account(*lots, cash=0.0, price=50.0):
+    """A three-stock ledger holding the given (asset, shares, basis, days held) lots."""
+    prices = _Prices(
+        ["a", "b", "c"],
+        np.array([TODAY, TODAY + 30]),
+        np.full((2, 3), price),
+        np.zeros(3),
+        {},
+        [],
+    )
+    ledger = Ledger(prices, resolve_config({"tax": {"wash_sale": False}}), 0, {})
+    ledger.cash = cash
+    for asset, shares, basis, held in lots:
+        day = TODAY - held
+        ledger.book.add(Lot(asset, abs(shares), shares < 0, basis, day, day, 0))
+    return ledger
+
+
+def test_stock_merger_moves_cost_and_holding_period():
+    ledger = account((0, 100, 30.0, 500))
+    assert merger(ledger, 0, 1, 0.5, 0.0, 50.0, 50.0, 0, TODAY) == "tax_free_exchange"
+    (lot,) = ledger.book.lots(1)
+    assert (lot.shares, lot.basis, lot.acquire_day) == (50.0, 60.0, TODAY - 500)
+    assert ledger.book.position_shares(0) == 0 and ledger.counters.lt_gain == 0
+
+
+def test_cash_and_stock_merger_taxes_gain_up_to_the_cash():
+    ledger = account((0, 100, 30.0, 500))
+    assert merger(ledger, 0, 1, 0.5, 20.0, 30.0, 50.0, 0, TODAY) == "exchange_with_cash"
+    (lot,) = ledger.book.lots(1)
+    # Gain of 20 per share, all of it covered by the 20 of cash: the cost does not change.
+    assert ledger.counters.lt_gain == pytest.approx(2000)
+    assert lot.shares * lot.basis == pytest.approx(3000)
+    assert ledger.cash == pytest.approx(2000)
+
+
+def test_cash_and_stock_merger_does_not_allow_a_loss():
+    ledger = account((0, 100, 90.0, 10))
+    merger(ledger, 0, 1, 1.0, 20.0, 30.0, 50.0, 0, TODAY)
+    (lot,) = ledger.book.lots(1)
+    assert ledger.counters.st_loss == 0 and ledger.counters.st_gain == 0
+    assert lot.basis == pytest.approx(70.0)
+
+
+def test_mostly_cash_merger_is_a_sale():
+    ledger = account((0, 100, 30.0, 500))
+    assert merger(ledger, 0, 1, 0.1, 45.0, 5.0, 50.0, 0, TODAY) == "sold_and_rebought"
+    (lot,) = ledger.book.lots(1)
+    assert ledger.counters.lt_gain == pytest.approx(2000)
+    assert (lot.shares, lot.basis, lot.acquire_day) == (pytest.approx(10), 50.0, TODAY)
+    assert ledger.cash + lot.shares * lot.basis == pytest.approx(5000)
+
+
+def test_merger_without_prices_for_the_new_stock_is_a_sale():
+    ledger = account((0, -100, 80.0, 40), cash=8000)
+    assert merger(ledger, 0, -1, 0.0, 0.0, 0.0, 50.0, 0, TODAY) == "sold"
+    assert ledger.cash == pytest.approx(3000) and ledger.counters.st_gain == pytest.approx(3000)
+
+
+def test_spin_off_splits_cost_and_keeps_holding_period():
+    ledger = account((0, 100, 40.0, 400))
+    spin_off(ledger, 0, 1, 0.5, 0.25, 12.0, TODAY)
+    (parent,), (child,) = ledger.book.lots(0), ledger.book.lots(1)
+    assert parent.basis == pytest.approx(30.0)
+    assert (child.shares, child.basis, child.acquire_day) == (50.0, 20.0, TODAY - 400)
+    assert parent.shares * parent.basis + child.shares * child.basis == pytest.approx(4000)
+    assert ledger.counters.lt_gain == 0
+
+
+def test_spin_off_without_prices_is_taken_in_cash():
+    ledger = account((0, -100, 40.0, 40), cash=8000)
+    spin_off(ledger, 0, -1, 0.5, 0.25, 12.0, TODAY)
+    # A short pays the value away: 12 paid against a quarter of the 40 sale price.
+    assert ledger.cash == pytest.approx(6800)
+    assert ledger.counters.st_loss == pytest.approx(200)
+    assert ledger.book.lots(0)[0].basis == pytest.approx(30.0)
+
+
+def test_special_payments():
+    ledger = account((0, 100, 2.0, 500))
+    reduce_basis(ledger, 0, 3.0, TODAY)
+    assert ledger.book.lots(0)[0].basis == 0 and ledger.counters.lt_gain == pytest.approx(100)
+    capital_gain_distribution(ledger, 0, 1.0, TODAY)
+    assert ledger.counters.lt_gain == pytest.approx(200) and ledger.cash == pytest.approx(400)
+    short = account((0, -100, 40.0, 40), cash=8000)
+    capital_gain_distribution(short, 0, 1.0, TODAY)
+    assert short.counters.st_loss == pytest.approx(100) and short.cash == pytest.approx(7900)
+    kept = account((0, 100, 45.0, 500))
+    cash_with_stock_kept(kept, 0, 10.0, 50.0, TODAY)
+    assert kept.counters.lt_gain == pytest.approx(1000)
+    assert kept.book.lots(0)[0].basis == pytest.approx(45.0)
+
+
+def test_passive_run_reproduces_the_benchmark(data):
+    result = run_monthly_backtest(data, PASSIVE)
+    equity = result.equity
+    np.testing.assert_allclose(equity.nav_pre, equity.bench_pre, rtol=2e-5)
+    assert result.summary["corporate_actions"].keys() >= {"sold", "tax_free_exchange"}
+    assert result.summary["counts"]["failed_hold"] == 0
+
+
+def test_tilted_run_keeps_the_book_sizes(data):
+    result = run_monthly_backtest(data, TILTED)
+    log = result.rebalance_log
+    assert result.summary["counts"]["book_short"] == 0
+    assert result.summary["counts"]["failed_hold"] == 0
+    np.testing.assert_allclose(log.gross_long, 1.3, atol=0.002)
+    np.testing.assert_allclose(log.gross_short, 0.3, atol=0.002)
+    assert log.max_violation.max() < 1e-5
+    check = result.summary["risk_model_check"]
+    assert 0.5 < check["bias_statistic"] < 2
+    assert json.dumps(result.summary, allow_nan=False)
+
+
+def test_stocks_outside_the_index_are_never_increased(data):
+    result = run_monthly_backtest(data, TILTED)
+    weights = result.weights
+    outside = weights[weights.benchmark_weight == 0]
+    assert len(outside)
+    assert np.all(outside.weight_after.abs() <= outside.weight_before.abs() + 1e-6)
+
+
+def test_later_data_does_not_change_earlier_trades(folder, tmp_path):
+    frames = monthly_frames(stocks=60, months=30, seed=7)
+    cut = sorted(frames[STOCKS].date.unique())[18]
+    stocks, returns = frames[STOCKS], frames[RETURNS]
+    later = stocks.date > cut
+    stocks.loc[later, "score_value"] = -stocks.loc[later, "score_value"]
+    stocks.loc[later, "beta"] = stocks.loc[later, "beta"] * 1.5
+    after = returns.date >= cut
+    returns.loc[after, "return_total"] = returns.loc[after, "return_total"] * 3
+    for name, frame in frames.items():
+        frame.to_csv(tmp_path / name, index=False, float_format="%.12g")
+    base = run_monthly_backtest(load_monthly_data(folder), TILTED).weights
+    changed = run_monthly_backtest(load_monthly_data(tmp_path), TILTED).weights
+    old, new = base[base.date <= cut], changed[changed.date <= cut]
+    assert list(old.asset_id) == list(new.asset_id)
+    np.testing.assert_allclose(old.weight_after, new.weight_after, atol=1e-7)
+
+
+def test_risk_model_uses_only_finished_months(data):
+    model = FactorRiskModel(data)
+    before = model.covariance(12)[0]
+    model.factor_returns[11:] = 1.0
+    np.testing.assert_array_equal(model.covariance(12)[0], before)
+    X, variances, specific = model.for_optimizer(12, np.arange(20))
+    exposures = model.exposures(12, np.arange(20))
+    np.testing.assert_allclose(X**2 @ variances, np.diag(exposures @ before @ exposures.T))
+    assert variances[0] == 0 and np.all(specific > 0)
+
+
+def test_tracking_error_target(data):
+    def run(target):
+        tilt = {"mode": "te_target", "te_target": target}
+        return run_monthly_backtest(data, {"tilt": tilt, **TILTED}).summary
+
+    assert run(0.07)["calibrated_te"] == pytest.approx(0.07, abs=0.002)
+    # A 130/30 book on few stocks cannot get this close to the index, and the run says so.
+    floor = run(0.01)
+    assert floor["calibrated_te"] > 0.02
+    assert any("minimum feasible" in w for w in floor["warnings"])
+
+
+def test_turnover_limit_is_lifted_only_when_nothing_else_works(data):
+    tight = {"exposure": {"max_pos_long": 0.08, "turnover_max": 0.0001}}
+    result = run_monthly_backtest(data, tight)
+    counts = result.summary["counts"]
+    assert counts["turnover_limit_lifted"] > 0 and counts["failed_hold"] == 0
+    assert not any("constraint violation" in w for w in result.summary["warnings"])
+    assert result.rebalance_log.gross_long.max() <= 1.3 + 1e-5
+
+
+def test_appreciated_start_and_liquidation(data):
+    result = run_monthly_backtest(
+        data,
+        {
+            **TILTED,
+            "run": {
+                "start_mode": "appreciated",
+                "liquidate_at_end": True,
+                "start_date": "2000-03-01",
+                "end_date": "2001-03-01",
+            },
+        },
+    )
+    assert result.equity.date.iloc[0] >= "2000-03-01" and len(result.equity) == 13
+    assert result.equity.long_weight.iloc[-1] == 0
+    assert "post_liquidation" in result.summary
+
+
+def test_command_line_and_missing_column(folder, tmp_path, capsys):
+    out = tmp_path / "out"
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps(TILTED), encoding="utf-8")
+    main(["run", "--data", str(folder), "--config", str(config), "--out", str(out)])
+    assert (out / "corporate_actions.csv").is_file() and (out / "risk_check.csv").is_file()
+    main(["validate-data", "--data", str(folder)])
+    assert "months" in capsys.readouterr().out
+    frames = monthly_frames(stocks=40, months=4)
+    frames[STOCKS] = frames[STOCKS].drop(columns="beta")
+    for name, frame in frames.items():
+        frame.to_csv(tmp_path / name, index=False)
+    with pytest.raises(DatasetError, match="beta"):
+        load_monthly_data(tmp_path)

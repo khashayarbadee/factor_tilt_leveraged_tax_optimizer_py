@@ -114,12 +114,25 @@ def tracking_error(inp, w):
     return float(np.sqrt(max(0, inp.sigma @ y**2 + inp.D @ active**2)))
 
 
+# Said when the other limits could only be met by trading more than the turnover limit.
+TURNOVER_LIFTED = "turnover limit lifted to bring the portfolio back inside its limits"
+
+
 def optimize_rebalance(inp, cfg, backend="clarabel"):
     result = _once(inp, cfg, backend)
+    lifted = False
+    if result.status == "failed_hold" and inp.turnover_max is not None:
+        # Holding would let a large book drift further every month until it could not return.
+        free = replace(inp, turnover_max=None)
+        retry = _once(free, cfg, backend)
+        if retry.status != "failed_hold":
+            retry.ms1 += result.ms1
+            retry.ms2 += result.ms2
+            inp, result, lifted = free, retry, True
     cap = cfg["risk"]["te_max"]
     for _ in range(6):
         if cap is None or tracking_error(inp, result.w) <= cap * (1 + 1e-6):
-            return result
+            break
         if result.status == "failed_hold":
             break
         inp = replace(inp, gamma=inp.gamma * 1.5)
@@ -129,4 +142,6 @@ def optimize_rebalance(inp, cfg, backend="clarabel"):
         result.ms2 += prev.ms2
     if cap is not None and tracking_error(inp, result.w) > cap * (1 + 1e-6):
         result.warning = (result.warning + "; tracking-error cap not reached").strip("; ")
+    if lifted:  # said on every path, so the lifted month is never silent
+        result.warning = (result.warning + "; " + TURNOVER_LIFTED).strip("; ")
     return result

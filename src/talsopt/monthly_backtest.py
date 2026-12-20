@@ -1,0 +1,554 @@
+"""Monthly simulation on a changing stock list, with the same optimizer and tax-lot accounting.
+
+Each step: trade at the close of a rebalance date using only what was known then, then apply what
+happened until the next date (interest, borrow fees, dividends, spin-offs, mergers, delistings).
+"""
+
+from collections import Counter
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from time import perf_counter
+
+import numpy as np
+import pandas as pd
+
+from .backtest import (
+    Benchmark,
+    _equity,
+    _limit_warning,
+    _log_rebalance,
+    _summary,
+    _tax_row,
+)
+from .book import book_sides
+from .config import resolve_config
+from .corporate_actions import (
+    capital_gain_distribution,
+    cash_with_stock_kept,
+    merger,
+    reduce_basis,
+    spin_off,
+)
+from .dates import days_from_iso, iso_from_days
+from .execution import execute
+from .factor_risk_model import FactorRiskModel, style_scores
+from .io_csv import read_tax_schedule
+from .ledger import Ledger
+from .lots import Lot
+from .metrics import compute_metrics
+from .optimizer import TURNOVER_LIFTED, optimize_rebalance, tracking_error
+from .qp import QpInputs, solve_qp
+from .report import HEADERS, make_result
+from .tax import lot_tax_rate
+from .wash import optimizer_flags
+
+PERIODS_PER_YEAR = 12
+RECALIBRATE_MONTHS = 12  # how often the tilt is reset to the tracking-error target
+CALIBRATION_TOL = 0.001  # tracking error, in decimals
+# A share ratio is used only if ratio x new price is within this range of the stated value.
+RATIO_CHECK = (0.5, 2.0)
+ACTION_COLUMNS = ["date", "asset_id", "event", "treatment", "shares", "value_per_share"]
+RISK_COLUMNS = ["date", "predicted_te", "active_return", "standardized"]
+
+
+@dataclass
+class _Prices:
+    """The part of a dataset that the ledger and the trade code read."""
+
+    asset_ids: list
+    dates: np.ndarray  # every rebalance date plus the final period end
+    close: np.ndarray
+    borrow_fee_annual: np.ndarray
+    tax_schedule: dict
+    lots_init: list
+
+    @property
+    def n(self):
+        return len(self.asset_ids)
+
+
+def months_between_rebalances(cfg):
+    return max(1, round(cfg["run"]["rebalance_days"] / 21))
+
+
+def composite_signal(data, cfg, t):
+    """Weighted factor score, standardized over the members. Zero for everyone else."""
+    weights = cfg["signal"]["factor_weights"]
+    unknown = set(weights) - set(data.signal_names)
+    if unknown:
+        raise ValueError(f"Unknown signals: {sorted(unknown)}")
+    names = [name for name, value in weights.items() if value > 0]
+    out = np.zeros(data.n)
+    if not names:
+        return out
+    vector = np.array([weights[name] for name in names])
+    combined = style_scores(data, t, names, cfg["signal"]["winsor"]) @ vector / vector.sum()
+    members = data.member[t]
+    sd = np.std(combined[members])
+    if sd > 1e-12:
+        out[members] = (combined[members] - np.mean(combined[members])) / sd
+    return out
+
+
+def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_breaker):
+    """Optimizer inputs for date t: today's members plus everything still held.
+
+    Returns (inputs, universe, linear cost, impact cost); the last three map back to all assets.
+    """
+    e, tax, cost = cfg["exposure"], cfg["tax"], cfg["costs"]
+    positions = ledger.positions()
+    member, tradeable = data.member[t], data.tradeable[t]
+    universe = np.flatnonzero((member & tradeable) | (positions != 0))
+    price = data.close[t, universe]
+    day = ledger.ds.dates[t]
+    w0 = positions[universe] * price / nav
+    wb = data.weight[t, universe]
+    X, variances, specific = model.for_optimizer(t, universe)
+    signal = composite_signal(data, cfg, t)[universe]
+    alpha = multiplier * cfg["tilt"]["ic"] * specific * signal
+    adv = data.adv_usd[t, universe]
+    kappa = (
+        cost["spread_mult"] * data.half_spread_bps[t, universe] + cost["commission_bps"]
+    ) / 10000
+    total = np.sqrt(X**2 @ variances + specific**2)
+    q = cost["impact_coeff"] * total / np.sqrt(252) * nav / adv
+    borrow = (
+        data.borrow_fee[t, universe]
+        if cost["borrow_source"] == "asset"
+        else np.full(len(universe), cost["borrow_cost_annual"])
+    )
+    flags = np.array([optimizer_flags(ledger, i, day) for i in universe], dtype=bool)
+    # Stocks that left the index, or were received in a merger, may be kept but not increased.
+    block_add = flags[:, 0] | ~member[universe] | ~tradeable[universe]
+    lot_asset, values, rates = [], [], []
+    st_net = ledger.short_term_net(day)
+    for j, i in enumerate(universe):
+        for lot in ledger.book.lots(i):
+            lot_asset.append(j)
+            values.append(lot.shares * price[j] / nav)
+            rates.append(
+                lot_tax_rate(
+                    lot,
+                    price[j],
+                    day,
+                    ledger.rates(t),
+                    tax["investor_type"],
+                    flags[j, 3],
+                    st_net,
+                )
+            )
+    upper_long = np.maximum(np.maximum(e["max_pos_long"], 1.5 * wb), w0)
+    upper_short = np.maximum(e["max_pos_short"], -w0)
+    trade_cap = np.where(tradeable[universe], e["participation_max"] * adv / nav, 0.0)
+    block_long, block_short, exit_names = flags[:, 1], flags[:, 2], None
+    required = e["book_rule"] == "required"
+    if required:
+        block_long, block_short, exit_names = book_sides(
+            w0,
+            alpha,
+            upper_long,
+            upper_short,
+            trade_cap,
+            e["long_max"],
+            e["short_max"],
+            block_long,
+            block_short,
+            block_add,
+        )
+    inputs = QpInputs(
+        X,
+        variances,
+        specific**2,
+        wb,
+        w0,
+        np.sign(w0),
+        alpha,
+        months_between_rebalances(cfg) / PERIODS_PER_YEAR,
+        cfg["risk"]["aversion"],
+        tax["aversion"],
+        kappa,
+        q,
+        borrow,
+        tie_breaker,
+        np.array(lot_asset, dtype=int),
+        np.array(values),
+        np.array(rates),
+        upper_long,
+        upper_short,
+        trade_cap,
+        e["long_max"],
+        e["short_max"],
+        e["net_min"],
+        e["net_max"],
+        e["beta_tol"],
+        data.sector[t, universe],
+        e["sector_active_max"],
+        None if from_cash else e["turnover_max"],
+        cost["financing_spread_annual"],
+        block_add,
+        block_long,
+        block_short,
+        long_min=e["long_max"] if required else 0.0,
+        short_min=e["short_max"] if required else 0.0,
+        exit_names=exit_names,
+    )
+    return inputs, universe, kappa, q
+
+
+def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
+    """Tilt multiplier whose cost-free, tax-free portfolio on date t has the target risk."""
+    flat = deepcopy(cfg)
+    flat["run"]["start_mode"] = "cash"
+    empty = Ledger(ledger_view, flat, t, schedule)
+    nav = flat["run"]["initial_nav"]
+    inp = build_inputs(data, model, flat, empty, t, nav, 1.0, True, 0.0)[0]
+    zero = np.zeros(inp.n)
+    inp = replace(inp, gamma_tax=0, kappa=zero, q=zero, f=zero, fin_spread=0)
+    target = cfg["tilt"]["te_target"]
+
+    def evaluate(m):
+        probe = replace(inp, alpha=inp.alpha * m)
+        result = solve_qp(
+            probe, backend=backend, eps=cfg["solver"]["eps"], max_iter=cfg["solver"]["max_iter"]
+        )
+        if not result.ok:
+            raise ValueError("Tilt calibration is infeasible under current constraints")
+        return tracking_error(probe, result.w)
+
+    hi = start if start > 0 else 1.0
+    te_hi = evaluate(hi)
+    lo, te_lo = 0.0, None
+    for _ in range(8):
+        if te_hi >= target - CALIBRATION_TOL:
+            break
+        lo, te_lo, hi = hi, te_hi, hi * 2
+        te_hi = evaluate(hi)
+    if te_hi < target - CALIBRATION_TOL:
+        return hi, te_hi, "Target tracking error is unreachable under exposure limits"
+    if abs(te_hi - target) <= CALIBRATION_TOL:
+        return hi, te_hi, ""
+    if te_lo is None:
+        te_lo = evaluate(0.0)
+        if target <= te_lo + CALIBRATION_TOL:
+            short = target < te_lo - CALIBRATION_TOL
+            return 0.0, te_lo, "Target is below minimum feasible tracking error" if short else ""
+    # Regula falsi; halving the stale end (Illinois rule) stops it from sticking.
+    gap_lo, gap_hi, side = te_lo - target, te_hi - target, 0
+    m, te = hi, te_hi
+    for _ in range(25):
+        m = lo - gap_lo * (hi - lo) / (gap_hi - gap_lo)
+        te = evaluate(m)
+        if abs(te - target) <= CALIBRATION_TOL:
+            break
+        if te < target:
+            lo, gap_lo = m, te - target
+            gap_hi = gap_hi / 2 if side == -1 else gap_hi
+            side = -1
+        else:
+            hi, gap_hi = m, te - target
+            gap_lo = gap_lo / 2 if side == 1 else gap_lo
+            side = 1
+    return m, te, ""
+
+
+def period_events(data):
+    """What happens in each period, in date order: other cash, then distributions, then exits."""
+    out = [[] for _ in range(data.T)]
+    for (t, asset), items in data.events.items():
+        for item in items:
+            order = 0 if item.event == "other_cash" else 1
+            out[t].append((item.day, order, asset, item))
+    for t, asset in data.exit_type:
+        out[t].append((data.exit_day[t, asset], 2, asset, None))
+    for items in out:
+        items.sort(key=lambda x: x[:3])
+    return out
+
+
+def _receivable(data, p, new, ratio, value):
+    """The received security, if it has a price and the share ratio agrees with the value."""
+    if new < 0 or ratio <= 0 or value <= 0:
+        return -1
+    t = p + 1
+    if not ((t < data.T and data.listed[t, new]) or data.has_return[p, new]):
+        return -1
+    low, high = RATIO_CHECK
+    return new if low <= ratio * data.close[t, new] / value <= high else -1
+
+
+def advance(data, cfg, ledger, p, events, actions):
+    """Apply everything between rebalance date p and the next one."""
+    view = ledger.ds
+    t = p + 1
+    start_day, end_day = view.dates[p], view.dates[t]
+    years = (end_day - start_day) / 365
+    costs = cfg["costs"]
+    rate = data.cash_return[p]
+    spread = costs["financing_spread_annual"] * years if ledger.cash < 0 else 0.0
+    ledger.cash += ledger.cash * (rate + spread)
+    ledger.tax_account *= 1 + rate
+
+    positions = ledger.positions()
+    fee = data.borrow_fee[p] if costs["borrow_source"] == "asset" else costs["borrow_cost_annual"]
+    borrow = float(np.sum(fee * np.maximum(-positions, 0) * data.close[p])) * years
+    ledger.cash -= borrow
+    ledger.counters.borrow_cost += borrow
+    # Dividends and returns of capital go to whoever held the stock when the period began.
+    ledger.receive_dividends(positions * data.dividend[p], end_day)
+    for i in np.flatnonzero((positions != 0) & (data.return_of_capital[p] > 0)):
+        reduce_basis(ledger, i, data.return_of_capital[p, i], end_day)
+
+    def note(day, asset, event, treatment, shares, value):
+        actions.append(
+            [iso_from_days(day), data.asset_ids[asset], event, treatment, shares, float(value)]
+        )
+
+    distributed = Counter()
+    for day, _, asset, item in events[p]:
+        held = ledger.book.position_shares(asset)
+        if abs(held) <= 1e-10:
+            continue
+        if item is None:  # the stock leaves: merger, delisting or end of its prices
+            price = data.end_value[p, asset]
+            terms = data.merger_terms.get((asset, day))
+            new, ratio, cash, stock = -1, 0.0, 0.0, 0.0
+            if terms is not None:
+                new = _receivable(data, p, terms.new_asset, terms.ratio, terms.value)
+                ratio, cash, stock = terms.ratio, terms.cash, terms.value
+            treatment = merger(ledger, asset, new, ratio, cash, stock, price, t, day)
+            note(day, asset, data.exit_type[p, asset], treatment, held, price)
+        elif item.event == "other_cash":
+            if item.tax_code in ("N", "R"):
+                reduce_basis(ledger, asset, item.cash, day)
+                treatment = "lowers_basis"
+            elif item.tax_code == "C":
+                capital_gain_distribution(ledger, asset, item.cash, day)
+                treatment = "capital_gain"
+            else:
+                cash_with_stock_kept(ledger, asset, item.cash, data.close[t, asset], day)
+                treatment = "gain_up_to_cash"
+            note(day, asset, item.event, treatment, held, item.cash)
+        else:
+            # No distributed value in the returns file: an exchange offer the holder did not take.
+            if (p, asset) not in data.exit_type and data.distributed_value[p, asset] <= 0:
+                continue
+            child = _receivable(data, p, item.new_asset, item.ratio, item.value)
+            spin_off(ledger, asset, child, item.ratio, item.cost_share, item.value, day)
+            distributed[asset] += item.value
+            note(day, asset, item.event, "shares" if child >= 0 else "cash", held, item.value)
+
+    # Value the returns file shows as received but that has no event line: take it as cash.
+    for i in np.flatnonzero((positions != 0) & (data.distributed_value[p] > 0)):
+        missing = data.distributed_value[p, i] - distributed[i]
+        held = ledger.book.position_shares(i)
+        if missing > 1e-6 and abs(held) > 1e-10:
+            cash_with_stock_kept(ledger, i, missing, data.close[t, i], end_day)
+            note(end_day, i, "other_distribution", "gain_up_to_cash", held, missing)
+
+    if t < data.T:  # a holding with no price row on the next date is sold at its last value
+        for i in np.flatnonzero(ledger.positions() != 0):
+            if not data.listed[t, i]:
+                held = ledger.book.position_shares(i)
+                ledger.close_position(i, abs(held), t)
+                note(end_day, i, "no_price", "sold", held, data.close[t, i])
+
+
+def _benchmark_step(data, ledger, bench, p):
+    """Index members at their weights: same prices and dividend tax as the portfolio."""
+    weight = data.weight[p]
+    dividends = bench.value * float(weight @ (data.dividend[p] / data.close[p]))
+    bench.tax += bench.tax * data.cash_return[p] - dividends * ledger.rates(p).div
+    bench.basis += dividends
+    bench.value *= 1 + float(weight @ data.total_return[p])
+
+
+def _risk_summary(rows, official, benchmark):
+    out = {}
+    if len(rows) > 1:
+        predicted = np.array([r[1] for r in rows])
+        active = np.array([r[2] for r in rows])
+        z = np.array([r[3] for r in rows])
+        out = {
+            "months": len(rows),
+            "predicted_te_mean": float(predicted.mean()),
+            "realized_te_of_holdings": float(active.std(ddof=1) * np.sqrt(PERIODS_PER_YEAR)),
+            # 1 means the risk model's size is right; above 1 it promised too little risk.
+            "bias_statistic": float(z.std(ddof=1)),
+        }
+    if len(official) > 1:
+        gap = np.array(benchmark) - np.array(official)
+        out["benchmark_minus_official_index_te"] = float(
+            gap.std(ddof=1) * np.sqrt(PERIODS_PER_YEAR)
+        )
+    return out
+
+
+def _date_range(data, cfg):
+    start, end = cfg["run"]["start_date"], cfg["run"]["end_date"]
+    first = 0 if start is None else int(np.searchsorted(data.dates, days_from_iso(start)))
+    if end is None:
+        stop = data.T  # the end of the last period
+    else:
+        stop = int(np.searchsorted(data.dates, days_from_iso(end), side="right")) - 1
+    if stop <= first:
+        raise ValueError("Backtest needs at least one month between start_date and end_date")
+    return first, stop
+
+
+def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_breaker=1e-6):
+    start_time = perf_counter()
+    cfg = resolve_config(cfg)
+    mode = cfg["run"]["start_mode"]
+    if mode == "file":
+        raise ValueError("Monthly data supports the cash and appreciated starts only")
+    first, stop = _date_range(data, cfg)
+    initial = cfg["run"]["initial_nav"]
+    schedule = {}
+    if cfg["tax"]["schedule_file"] is not None:
+        if data.directory is None:
+            raise ValueError("Tax schedule requires a dataset folder")
+        schedule = read_tax_schedule(data.directory / cfg["tax"]["schedule_file"])
+    view = _Prices(
+        data.asset_ids,
+        np.r_[data.dates, data.end_dates[-1]],
+        data.close,
+        np.zeros(data.n),
+        schedule,
+        [],
+    )
+    cash_start = deepcopy(cfg)
+    cash_start["run"]["start_mode"] = "cash"
+    ledger = Ledger(view, cash_start, first, schedule)
+    ledger.cfg = cfg
+    if mode == "appreciated":
+        day = view.dates[first] - 800
+        for i in np.flatnonzero(data.weight[first] > 0):
+            price = data.close[first, i]
+            shares = initial * data.weight[first, i] / price
+            basis = price / (1 + cfg["run"]["embedded_gain"])
+            ledger.book.add(Lot(i, shares, False, basis, day, day, 0))
+        ledger.cash = 0.0
+    bench = Benchmark(
+        initial,
+        initial / (1 + cfg["run"]["embedded_gain"]) if mode == "appreciated" else initial,
+    )
+    model = FactorRiskModel(data)
+    events = period_events(data)
+    every = months_between_rebalances(cfg)
+
+    multiplier, te_values, multipliers, warnings = cfg["tilt"]["strength"], [], [], []
+    limit_warning = _limit_warning(data.weight[first][data.weight[first] > 0], cfg)
+    if limit_warning:
+        warnings.append(limit_warning)
+    rows = {key: [] for key in HEADERS}
+    actions, risk_rows, official, constituent = [], [], [], []
+    previous = np.zeros(7)
+    pre, max_loss, calibrated_on, costs = None, 0.0, None, None
+    targeted = cfg["tilt"]["mode"] == "te_target"
+    if targeted:
+        multiplier = 1.0
+
+    for t in range(first, stop + 1):
+        if t > first:
+            advance(data, cfg, ledger, t - 1, events, actions)
+            _benchmark_step(data, ledger, bench, t - 1)
+        final = t == stop
+        liquidate = final and cfg["run"]["liquidate_at_end"]
+        rebalance = not final and (t - first) % every == 0
+        if rebalance:
+            day = iso_from_days(view.dates[t])
+            if targeted and (calibrated_on is None or t - calibrated_on >= RECALIBRATE_MONTHS):
+                multiplier, te, warning = calibrate(
+                    data, model, cfg, view, schedule, t, multiplier, backend
+                )
+                calibrated_on = t
+                multipliers.append(multiplier)
+                te_values.append(te)
+                if warning:
+                    warnings.append(f"{day}: {warning}")
+            nav = ledger.nav(t)
+            if nav <= 0:
+                raise ValueError("NAV is nonpositive")
+            from_cash = t == first and mode == "cash"
+            inp, universe, kappa, q = build_inputs(
+                data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_breaker
+            )
+            res = optimize_rebalance(inp, cfg, backend)
+            if res.warning:
+                warnings.append(f"{day}: {res.warning}")
+            if not np.isfinite(res.w).all():
+                raise RuntimeError("Optimizer returned invalid weights")
+            target = np.zeros(data.n)
+            target[universe] = res.w
+            costs = np.zeros(data.n), np.zeros(data.n)
+            costs[0][universe], costs[1][universe] = kappa, q
+            trades, w_all, cost = execute(ledger, t, nav, target, costs=costs)
+            rows["trades"].extend(trades)
+            w = w_all[universe]
+            for j in np.flatnonzero((np.abs(inp.w0) > 1e-9) | (np.abs(w) > 1e-9)):
+                rows["weights"].append(
+                    [day, data.asset_ids[universe[j]], inp.w0[j], w[j], inp.wb[j]]
+                )
+            te = tracking_error(inp, w)
+            _log_rebalance(rows, warnings, day, inp, res, w, cost, te)
+            # Risk check: what these holdings then did against the index over the next month.
+            returns = data.total_return[t]
+            index_return = float(data.weight[t] @ returns)
+            active = float(w_all @ returns + (1 - w_all.sum()) * data.cash_return[t] - index_return)
+            if te > 0:
+                risk_rows.append([day, te, active, active / (te / np.sqrt(PERIODS_PER_YEAR))])
+            official.append(data.bench_total[t])
+            constituent.append(index_return)
+        max_loss = max(max_loss, ledger.counters.net_loss())
+        if liquidate:
+            pre = compute_metrics(
+                rows["equity_curve"] + [_equity(ledger, bench, t, False)],
+                rows["trades"],
+                rows["rebalance_log"],
+                ledger.counters,
+                initial,
+                max_loss,
+                PERIODS_PER_YEAR,
+            )
+            trades = execute(ledger, t, ledger.nav(t), np.zeros(data.n), True, costs)[0]
+            rows["trades"].extend(trades)
+            bench.liquidate(ledger, t)
+            max_loss = max(max_loss, ledger.counters.net_loss())
+        if rebalance or final:
+            rows["tax_ledger"].append(_tax_row(ledger, t, previous))
+            previous = ledger.counters.values()
+        rows["equity_curve"].append(_equity(ledger, bench, t, rebalance))
+        if progress:
+            progress(
+                (t - first + 1) / (stop - first + 1),
+                f"Month {t - first + 1}/{stop - first + 1}",
+            )
+
+    last = compute_metrics(
+        rows["equity_curve"],
+        rows["trades"],
+        rows["rebalance_log"],
+        ledger.counters,
+        initial,
+        max_loss,
+        PERIODS_PER_YEAR,
+    )
+    summary = _summary(
+        data,
+        cfg,
+        rows,
+        pre if pre is not None else last,
+        last if pre is not None else None,
+        float(np.mean(multipliers)) if multipliers else multiplier,
+        float(np.mean(te_values)) if te_values else None,
+        warnings,
+        perf_counter() - start_time,
+    )
+    summary["solver_backend"] = backend
+    summary["counts"]["turnover_limit_lifted"] = sum(TURNOVER_LIFTED in w for w in warnings)
+    summary["risk_model_check"] = _risk_summary(risk_rows, official, constituent)
+    summary["corporate_actions"] = dict(sorted(Counter(a[3] for a in actions).items()))
+    result = make_result(rows, summary)
+    result.tables["corporate_actions"] = pd.DataFrame(actions, columns=ACTION_COLUMNS)
+    result.tables["risk_check"] = pd.DataFrame(risk_rows, columns=RISK_COLUMNS)
+    return result
