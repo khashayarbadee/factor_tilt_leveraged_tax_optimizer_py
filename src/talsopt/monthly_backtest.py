@@ -214,23 +214,36 @@ def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
             probe, backend=backend, eps=cfg["solver"]["eps"], max_iter=cfg["solver"]["max_iter"]
         )
         if not result.ok:
-            raise ValueError("Tilt calibration is infeasible under current constraints")
+            return None
         return tracking_error(probe, result.w)
 
+    unreachable = "Target tracking error is unreachable under exposure limits"
     hi = start if start > 0 else 1.0
     te_hi = evaluate(hi)
+    for _ in range(12):
+        if te_hi is not None:
+            break
+        hi /= 2  # the carried-over multiplier may be too strong for the solver on this date
+        te_hi = evaluate(hi)
+    if te_hi is None:
+        raise ValueError("Tilt calibration is infeasible under current constraints")
     lo, te_lo = 0.0, None
     for _ in range(8):
         if te_hi >= target - CALIBRATION_TOL:
             break
         lo, te_lo, hi = hi, te_hi, hi * 2
         te_hi = evaluate(hi)
+        if te_hi is None:
+            # A much stronger tilt cannot be solved either: this risk level is out of reach.
+            return lo, te_lo, unreachable
     if te_hi < target - CALIBRATION_TOL:
-        return hi, te_hi, "Target tracking error is unreachable under exposure limits"
+        return hi, te_hi, unreachable
     if abs(te_hi - target) <= CALIBRATION_TOL:
         return hi, te_hi, ""
     if te_lo is None:
         te_lo = evaluate(0.0)
+        if te_lo is None:
+            raise ValueError("Tilt calibration is infeasible under current constraints")
         if target <= te_lo + CALIBRATION_TOL:
             short = target < te_lo - CALIBRATION_TOL
             return 0.0, te_lo, "Target is below minimum feasible tracking error" if short else ""
@@ -240,6 +253,8 @@ def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
     for _ in range(25):
         m = lo - gap_lo * (hi - lo) / (gap_hi - gap_lo)
         te = evaluate(m)
+        if te is None:
+            raise ValueError("Tilt calibration is infeasible under current constraints")
         if abs(te - target) <= CALIBRATION_TOL:
             break
         if te < target:

@@ -236,6 +236,17 @@ def test_tracking_error_target(data):
     assert any("minimum feasible" in w for w in floor["warnings"])
 
 
+def test_unreachable_tracking_error_target_is_reported_not_raised(data):
+    # A long-only book capped at 8% per stock cannot run 20% active risk, however strong the tilt.
+    long_only = {
+        "tilt": {"mode": "te_target", "te_target": 0.2},
+        "exposure": {"long_max": 1.0, "short_max": 0, "max_pos_long": 0.08},
+    }
+    summary = run_monthly_backtest(data, long_only).summary
+    assert any("unreachable" in w for w in summary["warnings"])
+    assert summary["calibrated_te"] < 0.2
+
+
 def test_turnover_limit_is_lifted_only_when_nothing_else_works(data):
     tight = {"exposure": {"max_pos_long": 0.08, "turnover_max": 0.0001}}
     result = run_monthly_backtest(data, tight)
