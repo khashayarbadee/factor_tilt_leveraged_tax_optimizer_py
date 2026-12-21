@@ -116,8 +116,9 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
     signal = composite_signal(data, cfg, t)[universe]
     alpha = multiplier * cfg["tilt"]["ic"] * specific * signal
     adv = data.adv_usd[t, universe]
-    kappa = (
-        cost["spread_mult"] * data.half_spread_bps[t, universe] + cost["commission_bps"]
+    kappa = np.maximum(
+        cost["spread_mult"] * data.half_spread_bps[t, universe] + cost["commission_bps"],
+        cost["min_cost_bps"],
     ) / 10000
     total = np.sqrt(X**2 @ variances + specific**2)
     q = cost["impact_coeff"] * total / np.sqrt(252) * nav / adv
@@ -312,7 +313,8 @@ def advance(data, cfg, ledger, p, events, actions):
     rate = data.cash_return[p]
     spread = costs["financing_spread_annual"] * years if ledger.cash < 0 else 0.0
     ledger.cash += ledger.cash * (rate + spread)
-    ledger.tax_account *= 1 + rate
+    if cfg["tax"]["savings_growth"] == "cash":
+        ledger.tax_account *= 1 + rate
 
     positions = ledger.positions()
     fee = data.borrow_fee[p] if costs["borrow_source"] == "asset" else costs["borrow_cost_annual"]
@@ -383,7 +385,9 @@ def _benchmark_step(data, ledger, bench, p):
     """Index members at their weights: same prices and dividend tax as the portfolio."""
     weight = data.weight[p]
     dividends = bench.value * float(weight @ (data.dividend[p] / data.close[p]))
-    bench.tax += bench.tax * data.cash_return[p] - dividends * ledger.rates(p).div
+    reinvest = ledger.cfg["tax"]["savings_growth"] == "strategy"
+    growth = float(weight @ data.total_return[p]) if reinvest else data.cash_return[p]
+    bench.tax += bench.tax * growth - dividends * ledger.rates(p).div
     bench.basis += dividends
     bench.value *= 1 + float(weight @ data.total_return[p])
 
@@ -513,9 +517,15 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
     if targeted:
         multiplier = 1.0
 
+    reinvest = cfg["tax"]["savings_growth"] == "strategy"
     for t in range(first, stop + 1):
         if t > first:
+            nav_before, saved_before = ledger.nav(t - 1), ledger.tax_account
             advance(data, cfg, ledger, t - 1, events, actions)
+            if reinvest:
+                # Tax saved (or paid) earns what the strategy earned over the month, as if it had
+                # been put into (or taken out of) the portfolio; the trades do not change.
+                ledger.tax_account += saved_before * (ledger.nav(t) / nav_before - 1)
             _benchmark_step(data, ledger, bench, t - 1)
         final = t == stop
         liquidate = final and cfg["run"]["liquidate_at_end"]

@@ -252,6 +252,25 @@ def test_held_portfolio_stays_within_the_target_tracking_error(data):
     assert low["counts"]["failed_hold"] == 0 and low["counts"]["book_short"] == 0
 
 
+def test_reinvested_tax_savings_change_after_tax_results_only(data):
+    cash = run_monthly_backtest(data, TILTED)
+    reinvested = run_monthly_backtest(data, {**TILTED, "tax": {"savings_growth": "strategy"}})
+    np.testing.assert_allclose(cash.weights.weight_after, reinvested.weights.weight_after)
+    a, b = cash.summary["pre_liquidation"], reinvested.summary["pre_liquidation"]
+    assert a["excess_pretax"] == pytest.approx(b["excess_pretax"])
+    assert a["excess_aftertax"] != pytest.approx(b["excess_aftertax"], abs=1e-9)
+
+
+def test_lowest_cost_per_trade_raises_trading_cost(data):
+    plain = run_monthly_backtest(data, TILTED).summary["pre_liquidation"]
+    floor = run_monthly_backtest(data, {**TILTED, "costs": {"min_cost_bps": 30}})
+    assert floor.summary["pre_liquidation"]["trading_cost_bps_per_year"] > plain[
+        "trading_cost_bps_per_year"
+    ]
+    trades = floor.trades
+    assert (trades.cost_dollars >= 0.003 * trades.dollars * (1 - 1e-9)).all()
+
+
 def test_unreachable_tracking_error_target_is_reported_not_raised(data):
     # A long-only book capped at 8% per stock cannot run 20% active risk, however strong the tilt.
     long_only = {

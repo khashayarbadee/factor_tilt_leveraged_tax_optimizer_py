@@ -465,6 +465,21 @@
       "order": 28
     }
   },
+  "costs.min_cost_bps": {
+    "default": 0,
+    "type": "number",
+    "min": 0,
+    "ui": {
+      "group": "Costs",
+      "label": "Lowest cost per trade (bps)",
+      "widget": "number",
+      "min": 0,
+      "max": 20,
+      "step": 0.5,
+      "mult": 1,
+      "order": 52
+    }
+  },
   "costs.impact_coeff": {
     "default": 1,
     "type": "number",
@@ -682,6 +697,20 @@
       "label": "Lot disposal policy",
       "widget": "select",
       "order": 42
+    }
+  },
+  "tax.savings_growth": {
+    "default": "cash",
+    "type": "string",
+    "choices": [
+      "cash",
+      "strategy"
+    ],
+    "ui": {
+      "group": "Advanced",
+      "label": "Tax saved or paid grows at (monthly engine: strategy)",
+      "widget": "radio",
+      "order": 53
     }
   },
   "tax.deduct_short_dividends": {

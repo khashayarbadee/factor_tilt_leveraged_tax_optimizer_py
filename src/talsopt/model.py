@@ -41,7 +41,8 @@ def benchmark_weights(ds, t):
 
 def kappa_vector(ds, cfg):
     c = cfg["costs"]
-    return (c["spread_mult"] * ds.half_spread_bps + c["commission_bps"]) / 10000
+    bps = c["spread_mult"] * ds.half_spread_bps + c["commission_bps"]
+    return np.maximum(bps, c["min_cost_bps"]) / 10000
 
 
 def impact_q(ds, cfg, nav, t):

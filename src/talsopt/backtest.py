@@ -201,6 +201,8 @@ def run_backtest(ds, cfg, progress=None, *, backend="clarabel", tie_breaker=1e-6
     start = perf_counter()
     validate_dataset(ds)
     cfg = resolve_config(cfg)
+    if cfg["tax"]["savings_growth"] != "cash":
+        raise ValueError("tax.savings_growth 'strategy' is offered by the monthly engine only")
     first, last = _date_bounds(ds, cfg)
     initial = cfg["run"]["initial_nav"]
     schedule = ds.tax_schedule

@@ -130,6 +130,17 @@ def test_tracking_error_limit_binds_in_one_solve():
     assert floor.ok and tracking_error(q, floor.w) < tracking_error(q, held.w)
 
 
+def test_lowest_cost_per_trade_and_daily_engine_refuses_reinvested_savings():
+    from talsopt.backtest import run_backtest
+    from talsopt.model import kappa_vector
+
+    ds = generate("small")
+    kappa = kappa_vector(ds, resolve_config({"costs": {"min_cost_bps": 4}}))
+    assert kappa.min() >= 4e-4 - 1e-12
+    with pytest.raises(ValueError, match="monthly engine only"):
+        run_backtest(ds, {"tax": {"savings_growth": "strategy"}})
+
+
 def test_tracking_error_retry():
     ds = generate("small")
     cfg = resolve_config(
