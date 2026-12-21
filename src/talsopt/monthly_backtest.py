@@ -206,6 +206,10 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
     return inputs, universe, kappa, q
 
 
+# Share of the most risk the limits allow that an out-of-reach target is run at.
+MOST_RISK_SHARE = 0.95
+
+
 def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
     """Tilt multiplier whose cost-free, tax-free portfolio on date t has the target risk."""
     flat = deepcopy(cfg)
@@ -228,6 +232,20 @@ def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
         return tracking_error(probe, result.w)
 
     unreachable = "Target tracking error is unreachable under exposure limits"
+
+    def weakest_at_most(m, te):
+        # The target is above the most risk the limits allow. Near that limit a stronger tilt adds
+        # almost no risk, only a larger alpha that swamps costs and taxes (and, carried from year
+        # to year, grows without end until the solver fails). Keep the weakest tilt, within a
+        # factor of two, that still gives MOST_RISK_SHARE of that most risk.
+        floor = MOST_RISK_SHARE * te
+        for _ in range(40):
+            half = evaluate(m / 2)
+            if half is None or half < floor:
+                break
+            m, te = m / 2, half
+        return m, te, unreachable
+
     hi = start if start > 0 else 1.0
     te_hi = evaluate(hi)
     for _ in range(12):
@@ -245,9 +263,12 @@ def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
         te_hi = evaluate(hi)
         if te_hi is None:
             # A much stronger tilt cannot be solved either: this risk level is out of reach.
-            return lo, te_lo, unreachable
+            return weakest_at_most(lo, te_lo)
+        if te_hi < te_lo + CALIBRATION_TOL:
+            # Doubling the tilt no longer adds risk: the book is at the most its limits allow.
+            return weakest_at_most(lo, te_lo)
     if te_hi < target - CALIBRATION_TOL:
-        return hi, te_hi, unreachable
+        return weakest_at_most(hi, te_hi)
     if abs(te_hi - target) <= CALIBRATION_TOL:
         return hi, te_hi, ""
     if te_lo is None:

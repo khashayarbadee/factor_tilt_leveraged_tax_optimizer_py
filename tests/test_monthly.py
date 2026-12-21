@@ -280,6 +280,9 @@ def test_unreachable_tracking_error_target_is_reported_not_raised(data):
     summary = run_monthly_backtest(data, long_only).summary
     assert any("unreachable" in w for w in summary["warnings"])
     assert summary["calibrated_te"] < 0.2
+    # The tilt stops where more of it adds no risk; it does not grow year after year.
+    assert summary["calibrated_tilt"] < 1000
+    assert summary["counts"]["failed_hold"] == 0
 
 
 def test_turnover_limit_is_lifted_only_when_nothing_else_works(data):
