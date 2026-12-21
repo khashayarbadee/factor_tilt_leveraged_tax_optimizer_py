@@ -49,6 +49,8 @@ CALIBRATION_TOL = 0.001  # tracking error, in decimals
 RATIO_CHECK = (0.5, 2.0)
 ACTION_COLUMNS = ["date", "asset_id", "event", "treatment", "shares", "value_per_share"]
 RISK_COLUMNS = ["date", "predicted_te", "active_return", "standardized"]
+LIMIT_COLUMNS = ["date", "index_beta", "portfolio_beta", "beta_gap", "largest_industry_gap"]
+LIMIT_SLACK = 1e-5  # a gap this far past its limit counts as outside it
 
 
 @dataclass
@@ -383,6 +385,39 @@ def _risk_summary(rows, official, benchmark):
     return out
 
 
+def _limit_row(day, inp, w):
+    """Beta against the index's beta, and the largest industry gap, after the trade."""
+    active = w - inp.wb
+    industry = max(abs(active[inp.sector == s].sum()) for s in np.unique(inp.sector))
+    return [
+        day,
+        float(inp.X[:, 0] @ inp.wb),
+        float(inp.X[:, 0] @ w),
+        float(inp.X[:, 0] @ active),
+        float(industry),
+    ]
+
+
+def _limit_summary(rows, cfg):
+    """Did the beta band and the industry limit hold at every rebalance?"""
+    beta_band = cfg["exposure"]["beta_tol"]
+    industry_limit = cfg["exposure"]["sector_active_max"]
+    if not rows:
+        return {}
+    beta_gap = np.abs([r[3] for r in rows])
+    industry_gap = np.array([r[4] for r in rows])
+    return {
+        # Beta must stay within this distance of the index's own beta (0.05 = 0.95 to 1.05 times).
+        "beta_band_allowed": float(beta_band),
+        "beta_gap_largest": float(beta_gap.max()),
+        "months_beta_outside": int((beta_gap > beta_band + LIMIT_SLACK).sum()),
+        # Each industry's weight may differ from the index's by this much of the portfolio value.
+        "industry_limit_allowed": float(industry_limit),
+        "industry_gap_largest": float(industry_gap.max()),
+        "months_industry_outside": int((industry_gap > industry_limit + LIMIT_SLACK).sum()),
+    }
+
+
 def _date_range(data, cfg):
     start, end = cfg["run"]["start_date"], cfg["run"]["end_date"]
     first = 0 if start is None else int(np.searchsorted(data.dates, days_from_iso(start)))
@@ -441,7 +476,7 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
     if limit_warning:
         warnings.append(limit_warning)
     rows = {key: [] for key in HEADERS}
-    actions, risk_rows, official, constituent = [], [], [], []
+    actions, risk_rows, limit_rows, official, constituent = [], [], [], [], []
     previous = np.zeros(7)
     pre, max_loss, calibrated_on, costs = None, 0.0, None, None
     targeted = cfg["tilt"]["mode"] == "te_target"
@@ -491,6 +526,7 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
                 )
             te = tracking_error(inp, w)
             _log_rebalance(rows, warnings, day, inp, res, w, cost, te)
+            limit_rows.append(_limit_row(day, inp, w))
             # Risk check: what these holdings then did against the index over the next month.
             returns = data.total_return[t]
             index_return = float(data.weight[t] @ returns)
@@ -547,8 +583,10 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
     summary["solver_backend"] = backend
     summary["counts"]["turnover_limit_lifted"] = sum(TURNOVER_LIFTED in w for w in warnings)
     summary["risk_model_check"] = _risk_summary(risk_rows, official, constituent)
+    summary["limits_check"] = _limit_summary(limit_rows, cfg)
     summary["corporate_actions"] = dict(sorted(Counter(a[3] for a in actions).items()))
     result = make_result(rows, summary)
     result.tables["corporate_actions"] = pd.DataFrame(actions, columns=ACTION_COLUMNS)
     result.tables["risk_check"] = pd.DataFrame(risk_rows, columns=RISK_COLUMNS)
+    result.tables["limits_check"] = pd.DataFrame(limit_rows, columns=LIMIT_COLUMNS)
     return result

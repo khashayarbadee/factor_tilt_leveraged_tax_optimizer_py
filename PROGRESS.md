@@ -54,3 +54,4 @@ Review the tax-model assumptions and recorded solver diagnostics before drawing 
 - Monthly factor risk model (market beta, 12 industries, four style scores, size, size cubed, specific volatility) with no look-ahead.
 - A rebalance that is infeasible only because of the turnover limit now lifts that limit and says so (both engines).
 - Tests on made-up data: an untaxed passive run reproduces the benchmark, later data does not change earlier trades.
+- The monthly engine now reports `limits_check`: the beta band (`exposure.beta_tol`, default 0.05, so 0.95 to 1.05 times the index beta) and the 12-industry limit (`exposure.sector_active_max`, default 5%) at every rebalance, with the largest gap and the number of months outside. Both limits were already in the optimizer; the report and tests are new.

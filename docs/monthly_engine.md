@@ -64,6 +64,17 @@ The factor covariance uses up to 120 finished months with a 36-month half-life, 
 
 The summary reports `risk_model_check`: predicted tracking error, the realized tracking error of the same holdings, and a bias statistic (1 means the size of the predicted risk was right).
 
+## Beta band and industry limit
+
+Two limits keep the portfolio close to the index in its market risk and its industry mix. Both are hard limits in every monthly solve.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `exposure.beta_tol` | 0.05 | The portfolio's beta must stay within this distance of the index's own beta on that date. With an index beta of 1.00 this is the band 0.95 to 1.05. Beta is the `beta` column of the stock file. |
+| `exposure.sector_active_max` | 0.05 | Each of the 12 industries may differ from its index weight by at most this share of the portfolio value, up or down. |
+
+The summary reports `limits_check`: the allowed values, the largest gap seen at any rebalance, and the number of months outside the limit (0 when the solver succeeded). The table `limits_check.csv` gives, for each rebalance, the index's beta, the portfolio's beta, their difference and the largest industry gap. On the S&P 500 data both limits are often binding: the industry limit in about 90% of months at 130/30 and nearly every month at 250/150, the beta band in 13% and 29% of months.
+
 ## Settings that behave differently here
 
 | Setting | Monthly engine |

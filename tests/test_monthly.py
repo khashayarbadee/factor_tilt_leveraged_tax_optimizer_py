@@ -167,6 +167,26 @@ def test_tilted_run_keeps_the_book_sizes(data):
     assert json.dumps(result.summary, allow_nan=False)
 
 
+def test_beta_band_and_industry_limit_default_to_five_percent():
+    exposure = resolve_config({})["exposure"]
+    assert exposure["beta_tol"] == 0.05  # beta between 0.95 and 1.05 times the index's beta
+    assert exposure["sector_active_max"] == 0.05  # each industry within 5% of the index weight
+
+
+def test_beta_band_and_industry_limit_hold_every_month(data):
+    tight = {"exposure": {"max_pos_long": 0.08, "beta_tol": 0.03, "sector_active_max": 0.04}}
+    result = run_monthly_backtest(data, tight)
+    check = result.summary["limits_check"]
+    assert check["beta_band_allowed"] == 0.03 and check["industry_limit_allowed"] == 0.04
+    assert check["months_beta_outside"] == 0 and check["months_industry_outside"] == 0
+    assert check["beta_gap_largest"] <= 0.03 + 1e-5
+    assert check["industry_gap_largest"] <= 0.04 + 1e-5
+    table = result.tables["limits_check"]
+    assert len(table) == len(result.rebalance_log)
+    gap = table.portfolio_beta - table.index_beta
+    np.testing.assert_allclose(gap, table.beta_gap, atol=1e-9)
+
+
 def test_stocks_outside_the_index_are_never_increased(data):
     result = run_monthly_backtest(data, TILTED)
     weights = result.weights
