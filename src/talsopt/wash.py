@@ -14,8 +14,16 @@ class LossRecord:
     was_lt: bool
 
 
+def avoids_wash_sales(cfg):
+    """Whether the optimizer steers around wash sales. The ledger applies the rule to every trade anyway."""
+    tax = cfg["tax"]
+    if not tax["wash_sale"]:
+        return False
+    return tax["wash_sale_avoidance"] == "always" or tax["aversion"] > 0
+
+
 def optimizer_flags(ledger, asset, day):
-    if not ledger.cfg["tax"]["wash_sale"]:
+    if not avoids_wash_sales(ledger.cfg):
         return False, False, False, False
     window = ledger.cfg["tax"]["wash_window_days"]
     blocked = [False, False]

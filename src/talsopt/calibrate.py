@@ -19,7 +19,8 @@ def calibrate_tilt(ds, cfg, t, backend="clarabel"):
     nav = flat["run"]["initial_nav"]
     q = build_qp_inputs(ds, flat, ledger, t, nav, alpha_vector(ds, cfg, t, 1), True, 0)
     zero = np.zeros(ds.n)
-    q = replace(q, gamma_tax=0, kappa=zero, q=zero, f=zero, fin_spread=0)
+    # The ideal portfolio has no risk limit: the limit would hide how strong the tilt is.
+    q = replace(q, gamma_tax=0, kappa=zero, q=zero, f=zero, fin_spread=0, te_limit=None)
     target = cfg["tilt"]["te_target"]
 
     def evaluate(m):

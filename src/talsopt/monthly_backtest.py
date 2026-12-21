@@ -36,7 +36,14 @@ from .io_csv import read_tax_schedule
 from .ledger import Ledger
 from .lots import Lot
 from .metrics import compute_metrics
-from .optimizer import TURNOVER_LIFTED, optimize_rebalance, tracking_error
+from .optimizer import (
+    TE_LIMIT_SLACK,
+    TURNOVER_LIFTED,
+    holding_horizon,
+    optimize_rebalance,
+    te_limit,
+    tracking_error,
+)
 from .qp import QpInputs, solve_qp
 from .report import HEADERS, make_result
 from .tax import lot_tax_rate
@@ -165,7 +172,7 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
         w0,
         np.sign(w0),
         alpha,
-        months_between_rebalances(cfg) / PERIODS_PER_YEAR,
+        holding_horizon(cfg, months_between_rebalances(cfg) / PERIODS_PER_YEAR),
         cfg["risk"]["aversion"],
         tax["aversion"],
         kappa,
@@ -193,6 +200,7 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
         long_min=e["long_max"] if required else 0.0,
         short_min=e["short_max"] if required else 0.0,
         exit_names=exit_names,
+        te_limit=te_limit(cfg),
     )
     return inputs, universe, kappa, q
 
@@ -205,7 +213,8 @@ def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
     nav = flat["run"]["initial_nav"]
     inp = build_inputs(data, model, flat, empty, t, nav, 1.0, True, 0.0)[0]
     zero = np.zeros(inp.n)
-    inp = replace(inp, gamma_tax=0, kappa=zero, q=zero, f=zero, fin_spread=0)
+    # The ideal portfolio has no risk limit: the limit would hide how strong the tilt is.
+    inp = replace(inp, gamma_tax=0, kappa=zero, q=zero, f=zero, fin_spread=0, te_limit=None)
     target = cfg["tilt"]["te_target"]
 
     def evaluate(m):
@@ -379,19 +388,25 @@ def _benchmark_step(data, ledger, bench, p):
     bench.value *= 1 + float(weight @ data.total_return[p])
 
 
-def _risk_summary(rows, official, benchmark):
+def _risk_summary(rows, official, benchmark, limit=None):
     out = {}
     if len(rows) > 1:
         predicted = np.array([r[1] for r in rows])
         active = np.array([r[2] for r in rows])
         z = np.array([r[3] for r in rows])
+        realized = float(active.std(ddof=1) * np.sqrt(PERIODS_PER_YEAR))
         out = {
             "months": len(rows),
             "predicted_te_mean": float(predicted.mean()),
-            "realized_te_of_holdings": float(active.std(ddof=1) * np.sqrt(PERIODS_PER_YEAR)),
+            "predicted_te_max": float(predicted.max()),
+            "realized_te_of_holdings": realized,
+            "realized_over_predicted_te": realized / float(predicted.mean()),
             # 1 means the risk model's size is right; above 1 it promised too little risk.
             "bias_statistic": float(z.std(ddof=1)),
         }
+        if limit is not None:
+            out["te_limit"] = limit
+            out["months_predicted_te_above_limit"] = int((predicted > limit + TE_LIMIT_SLACK).sum())
     if len(official) > 1:
         gap = np.array(benchmark) - np.array(official)
         out["benchmark_minus_official_index_te"] = float(
@@ -597,7 +612,7 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
     )
     summary["solver_backend"] = backend
     summary["counts"]["turnover_limit_lifted"] = sum(TURNOVER_LIFTED in w for w in warnings)
-    summary["risk_model_check"] = _risk_summary(risk_rows, official, constituent)
+    summary["risk_model_check"] = _risk_summary(risk_rows, official, constituent, te_limit(cfg))
     summary["limits_check"] = _limit_summary(limit_rows, cfg)
     summary["corporate_actions"] = dict(sorted(Counter(a[3] for a in actions).items()))
     result = make_result(rows, summary)

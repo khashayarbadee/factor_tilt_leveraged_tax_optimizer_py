@@ -236,6 +236,22 @@ def test_tracking_error_target(data):
     assert any("minimum feasible" in w for w in floor["warnings"])
 
 
+def test_held_portfolio_stays_within_the_target_tracking_error(data):
+    tilt = {"mode": "te_target", "te_target": 0.07, "limit_te_at_target": True}
+    cfg = {"tilt": tilt, "risk": {"horizon_years": 1}, **TILTED}
+    summary = run_monthly_backtest(data, cfg).summary
+    check = summary["risk_model_check"]
+    assert check["te_limit"] == 0.07 and check["months_predicted_te_above_limit"] == 0
+    assert check["predicted_te_max"] <= 0.07 + 1e-4
+    assert check["realized_over_predicted_te"] > 0
+    assert summary["counts"]["failed_hold"] == 0 and summary["counts"]["book_short"] == 0
+    # Below the lowest risk a 130/30 book can reach, the limit gives way and the run counts it.
+    tilt = {**tilt, "te_target": 0.01}
+    low = run_monthly_backtest(data, {**cfg, "tilt": tilt}).summary
+    assert low["risk_model_check"]["months_predicted_te_above_limit"] > 0
+    assert low["counts"]["failed_hold"] == 0 and low["counts"]["book_short"] == 0
+
+
 def test_unreachable_tracking_error_target_is_reported_not_raised(data):
     # A long-only book capped at 8% per stock cannot run 20% active risk, however strong the tilt.
     long_only = {

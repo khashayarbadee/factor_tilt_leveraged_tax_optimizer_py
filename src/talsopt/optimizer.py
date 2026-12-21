@@ -108,6 +108,26 @@ def _once(inp, cfg, backend):
     )
 
 
+def holding_horizon(cfg, period_years):
+    """Years of alpha, risk and borrow cost weighed against one-time trading cost and tax.
+
+    Unset: one rebalance period. A year puts risk on the same footing as a tax paid or saved once.
+    """
+    years = cfg["risk"]["horizon_years"]
+    return period_years if years is None else years
+
+
+def te_limit(cfg):
+    """Hard limit on the predicted tracking error of the held portfolio, or None."""
+    if cfg["tilt"]["limit_te_at_target"]:
+        return cfg["tilt"]["te_target"]
+    return cfg["risk"]["te_limit"]
+
+
+# Predicted tracking error this far above the limit counts as a month over the limit.
+TE_LIMIT_SLACK = 1e-4
+
+
 def tracking_error(inp, w):
     active = w - inp.wb
     y = inp.X.T @ active

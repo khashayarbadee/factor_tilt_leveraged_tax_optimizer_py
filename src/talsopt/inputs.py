@@ -4,6 +4,7 @@ import numpy as np
 
 from .book import book_sides
 from .model import benchmark_weights, borrow_vector, impact_q, kappa_vector
+from .optimizer import holding_horizon, te_limit
 from .qp import QpInputs
 from .tax import lot_tax_rate
 from .wash import optimizer_flags
@@ -59,7 +60,7 @@ def build_qp_inputs(ds, cfg, ledger, t, nav, alpha, first=False, tie_breaker=1e-
         w0,
         sig,
         alpha,
-        cfg["run"]["rebalance_days"] / 252,
+        holding_horizon(cfg, cfg["run"]["rebalance_days"] / 252),
         cfg["risk"]["aversion"],
         tax["aversion"],
         kappa_vector(ds, cfg),
@@ -87,4 +88,5 @@ def build_qp_inputs(ds, cfg, ledger, t, nav, alpha, first=False, tie_breaker=1e-
         long_min=e["long_max"] if required else 0.0,
         short_min=e["short_max"] if required else 0.0,
         exit_names=exit_names,
+        te_limit=te_limit(cfg),
     )

@@ -12,6 +12,9 @@ from scipy import sparse
 BOOK_PENALTY = 10.0
 # Cost per unit of NAV of a holding marked to be sold to free room for the other book.
 EXIT_PENALTY = 5.0
+# Cost per unit of tracking-error variance above the limit. Going from 6% to 6.5% costs 0.6 NAV,
+# far above any tax or alpha trade-off, so the limit binds whenever the other limits allow it.
+TE_LIMIT_PENALTY = 1000.0
 
 
 @dataclass
@@ -51,6 +54,7 @@ class QpInputs:
     long_min: float = 0.0  # required book sizes; 0 leaves long_max/short_max as ceilings only
     short_min: float = 0.0
     exit_names: np.ndarray | None = None  # holdings to sell to make room for the other book
+    te_limit: float | None = None  # hard limit on predicted tracking error; None = no limit
 
     @property
     def n(self):
@@ -118,6 +122,8 @@ def variable_bounds(inp, signs):
 
 def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=200000):
     if backend == "osqp":
+        if inp.te_limit is not None:
+            raise ValueError("A tracking-error limit needs the clarabel solver")
         from .native_qp import solve_native
 
         return solve_native(inp, signs, eps, max_iter)
@@ -177,6 +183,13 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
     if L:
         constraints.extend([s >= 0, s <= hi_s])
         objective += inp.gamma_tax * (inp.lot_T @ s)
+    if inp.te_limit is not None:
+        # Above the limit only when no portfolio inside it meets the other limits (for example a
+        # leveraged book whose lowest reachable risk is above the target); then by as little as possible.
+        over = cp.Variable(nonneg=True)
+        variance = inp.sigma @ cp.square(y) + inp.D @ cp.square(w - inp.wb)
+        constraints.append(variance <= inp.te_limit**2 + over)
+        objective += TE_LIMIT_PENALTY * over
     if inp.fin_spread > 0:
         z = cp.Variable(nonneg=True)
         constraints.append(cp.sum(w) - z <= 1)
@@ -195,7 +208,8 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
         problem.solve(**options)
     except cp.error.SolverError:
         return QpResult("other", solve_ms=(perf_counter() - start) * 1000)
-    n_vars = 5 * n + k + L + int(inp.fin_spread > 0) + 2 * required
+    limited = inp.te_limit is not None
+    n_vars = 5 * n + k + L + int(inp.fin_spread > 0) + 2 * required + int(limited)
     n_rows = (
         k
         + 2 * n
@@ -204,6 +218,7 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
         + int(inp.turnover_max is not None)
         + int(inp.fin_spread > 0)
         + 2 * required
+        + int(limited)
         + n_vars
     )
     elapsed = (perf_counter() - start) * 1000
