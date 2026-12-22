@@ -51,6 +51,7 @@ def build_qp_inputs(ds, cfg, ledger, t, nav, alpha, first=False, tie_breaker=1e-
             block_long,
             block_short,
             flags[:, 0],
+            zone_share=e["short_zone_share"],
         )
     return QpInputs(
         ds.X,

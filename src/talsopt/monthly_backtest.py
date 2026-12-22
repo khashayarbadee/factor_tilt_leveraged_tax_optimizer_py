@@ -178,6 +178,7 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
             block_long,
             block_short,
             block_add,
+            zone_share=e["short_zone_share"],
         )
     inputs = QpInputs(
         X,

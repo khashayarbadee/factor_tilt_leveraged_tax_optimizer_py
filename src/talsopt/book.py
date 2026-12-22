@@ -3,7 +3,19 @@
 import numpy as np
 
 
-def book_sides(w0, alpha, Ul, Us, cap, long_size, short_size, block_long, block_short, block_add):
+def book_sides(
+    w0,
+    alpha,
+    Ul,
+    Us,
+    cap,
+    long_size,
+    short_size,
+    block_long,
+    block_short,
+    block_add,
+    zone_share=None,
+):
     """Return (block_long, block_short, exit_names) as boolean arrays.
 
     A flat stock may open on one side only. Otherwise the optimizer could "fill" both books with
@@ -11,6 +23,8 @@ def book_sides(w0, alpha, Ul, Us, cap, long_size, short_size, block_long, block_
     New shorts go to the lowest-forecast stocks. If per-stock limits leave no room to fill a book,
     the least suitable holdings on the other side are marked to be sold, so that they can be
     opened on the needed side at a later rebalance.
+    zone_share: the share of stocks, lowest forecast first, where new shorts may open; None is the
+    short book's share of gross exposure (short / (long + short)).
     """
     n = len(w0)
     flat, held_long, held_short = w0 == 0, w0 > 0, w0 < 0
@@ -26,7 +40,8 @@ def book_sides(w0, alpha, Ul, Us, cap, long_size, short_size, block_long, block_
     exit_names = np.zeros(n, dtype=bool)
     if short_size > 0:
         # Start with the short book's share of gross exposure, taken from the bottom.
-        zone = round(n * short_size / (long_size + short_size))
+        share = short_size / (long_size + short_size) if zone_share is None else zone_share
+        zone = round(n * share)
         room = most_short[held_short].sum()
         long_room = most_long[held_long | flat].sum()
         for rank, i in enumerate(short_first):

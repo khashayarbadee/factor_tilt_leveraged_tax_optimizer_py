@@ -169,3 +169,29 @@ def test_solver_rounding_does_not_trigger_the_fallback(monkeypatch):
 
     monkeypatch.setattr(opt, "solve_qp", stage2_a_hair_lower)
     assert opt.optimize_rebalance(q, resolve_config()).status == "optimal"
+
+
+def test_a_wider_short_zone_lets_more_stocks_open_short():
+    n = 40
+    none = np.zeros(n, dtype=bool)
+
+    def short_only(share):
+        block_long, block_short, _ = book_sides(
+            np.zeros(n),
+            np.arange(n, dtype=float),
+            np.full(n, 0.1),
+            np.full(n, 0.05),
+            np.full(n, 1.0),
+            1.3,
+            0.3,
+            none,
+            none,
+            none,
+            zone_share=share,
+        )
+        return np.flatnonzero(block_long & ~block_short)
+
+    default, wide = short_only(None), short_only(0.5)
+    assert len(wide) > len(default)
+    assert set(default) <= set(wide)
+    assert wide.max() < n // 2 + 1  # still the lowest forecasts only
