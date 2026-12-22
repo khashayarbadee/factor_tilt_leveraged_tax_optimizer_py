@@ -57,7 +57,7 @@ def _widget(key, rule, ds):
         enabled = st.checkbox("Enable " + label.lower(), False, key=key + "_enabled")
         if not enabled:
             return None
-        value = 0.04
+        value = ui.get("enabled_value", 0.04)
     mult = ui.get("mult", 1)
     if rule["type"] == "integer":
         lo, hi, step, shown = map(int, (ui["min"], ui["max"], ui["step"], value))

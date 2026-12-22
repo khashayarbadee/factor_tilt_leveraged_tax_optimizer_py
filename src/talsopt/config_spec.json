@@ -323,13 +323,14 @@
     "nullable": true,
     "ui": {
       "group": "Risk and exposure",
-      "label": "Share of stocks, lowest forecast first, where new shorts may open (blank: short / (long + short))",
-      "widget": "number",
+      "label": "Share of stocks, lowest forecast first, where new shorts may open",
+      "widget": "optional",
       "min": 0,
       "max": 1,
       "step": 0.05,
       "mult": 1,
-      "order": 47.5
+      "order": 47.5,
+      "enabled_value": 0.5
     }
   },
   "exposure.long_max": {

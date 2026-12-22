@@ -168,8 +168,11 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
     if required:
         block_long, block_short, exit_names = book_sides(
             w0,
-            # The same side rule as a tilted run: new shorts go to the lowest forecasts.
-            specific * signal if pinned else alpha,
+            # New shorts go to the lowest forecasts, also when the tilt is off (pinned exposure, or a
+            # zero multiplier when the target is below the least risk). A zero forecast would leave
+            # the side rule only the data order, so it ranks by the signal itself: the same order
+            # as any tilted month, whose sides stay exactly as before.
+            alpha if multiplier > 0 and not pinned else specific * signal,
             upper_long,
             upper_short,
             trade_cap,

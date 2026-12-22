@@ -544,3 +544,19 @@ def test_exposure_floor_is_never_crossed_and_never_tighter_than_pinning(data):
     assert floor["counts"]["exposure_target_missed"] == 0
     assert floor["signal_exposure_min"] >= 0.05 * 0.99 - 1e-4
     assert floor["signal_exposure_mean"] >= pinned["signal_exposure_mean"] - 1e-4
+
+
+def test_zero_tilt_opens_new_shorts_in_the_lowest_signal_stocks(data):
+    # With the tilt off, the side rule still follows the signal: the book leans to it like the
+    # least-risk pinned book, not to the data order.
+    books = {**TILTED["exposure"], "long_max": 1.3, "short_max": 0.3}
+    zero = {"tilt": {"mode": "scale", "strength": 0.0}, "exposure": books}
+    least = {
+        "tilt": {"mode": "exposure", "exposure": 0.0, "exposure_bound": "at_least"},
+        "exposure": books,
+    }
+    off = run_monthly_backtest(data, zero).summary
+    floor = run_monthly_backtest(data, least).summary
+    assert off["calibrated_tilt"] == 0
+    assert off["signal_exposure_mean"] > 0
+    assert off["signal_exposure_mean"] == pytest.approx(floor["signal_exposure_mean"], abs=0.05)
