@@ -117,10 +117,13 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
     signal = composite_signal(data, cfg, t)[universe]
     alpha = multiplier * cfg["tilt"]["ic"] * specific * signal
     adv = data.adv_usd[t, universe]
-    kappa = np.maximum(
-        cost["spread_mult"] * data.half_spread_bps[t, universe] + cost["commission_bps"],
-        cost["min_cost_bps"],
-    ) / 10000
+    kappa = (
+        np.maximum(
+            cost["spread_mult"] * data.half_spread_bps[t, universe] + cost["commission_bps"],
+            cost["min_cost_bps"],
+        )
+        / 10000
+    )
     total = np.sqrt(X**2 @ variances + specific**2)
     q = cost["impact_coeff"] * total / np.sqrt(252) * nav / adv
     borrow = (
@@ -487,12 +490,19 @@ def _date_range(data, cfg):
     return first, stop
 
 
-def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_breaker=1e-6):
+def run_monthly_backtest(
+    data, cfg, progress=None, *, backend="clarabel", tie_breaker=1e-6, start_book=None
+):
+    """Simulate one path. An "aged" start begins from `start_book`, the `final_book` of an earlier run
+    that ended on this run's start date: its lots are scaled to `run.initial_nav`, and the benchmark
+    starts with the same ratio of cost to value as the book's long lots."""
     start_time = perf_counter()
     cfg = resolve_config(cfg)
     mode = cfg["run"]["start_mode"]
     if mode == "file":
-        raise ValueError("Monthly data supports the cash and appreciated starts only")
+        raise ValueError("Monthly data supports the cash, appreciated and aged starts only")
+    if (mode == "aged") != (start_book is not None):
+        raise ValueError("An aged start needs start_book, and only an aged start takes one")
     first, stop = _date_range(data, cfg)
     initial = cfg["run"]["initial_nav"]
     schedule = {}
@@ -520,10 +530,19 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
             basis = price / (1 + cfg["run"]["embedded_gain"])
             ledger.book.add(Lot(i, shares, False, basis, day, day, 0))
         ledger.cash = 0.0
-    bench = Benchmark(
-        initial,
-        initial / (1 + cfg["run"]["embedded_gain"]) if mode == "appreciated" else initial,
-    )
+    bench_basis = initial / (1 + cfg["run"]["embedded_gain"]) if mode == "appreciated" else initial
+    if mode == "aged":
+        if start_book["date"] != iso_from_days(view.dates[first]):
+            raise ValueError("The aged book must come from a run that ended on this start date")
+        scale = initial / start_book["nav"]
+        for lot in start_book["lots"]:
+            ledger.book.add(replace(lot, shares=lot.shares * scale, capacity=0.0))
+        ledger.cash = start_book["cash"] * scale
+        longs = [lot for lot in start_book["lots"] if not lot.is_short]
+        cost = sum(lot.basis * lot.shares for lot in longs)
+        value = sum(lot.shares * data.close[first, lot.asset] for lot in longs)
+        bench_basis = initial * cost / value
+    bench = Benchmark(initial, bench_basis)
     model = FactorRiskModel(data)
     events = period_events(data)
     every = months_between_rebalances(cfg)
@@ -603,7 +622,9 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
             constituent.append(index_return)
         max_loss = max(max_loss, ledger.counters.net_loss())
         if liquidate:
-            before = path_row(ledger, bench, iso_from_days(view.dates[t]), ledger.nav(t), month_cash)
+            before = path_row(
+                ledger, bench, iso_from_days(view.dates[t]), ledger.nav(t), month_cash
+            )
             path.append(before)
             bench_owed = (bench.value - bench.basis) * ledger.rates(t).lt
             pre = compute_metrics(
@@ -671,6 +692,15 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
     summary["active_exposures_mean"] = dict(zip(names, map(float, mean)))
     result = make_result(rows, summary)
     result.tables["monthly_path"] = monthly_path
+    # What an aged start of a later run needs (meaningful when this run does not liquidate).
+    result.final_book = {
+        "date": iso_from_days(view.dates[stop]),
+        "nav": ledger.nav(stop),
+        "cash": ledger.cash,
+        "lots": [
+            replace(lot) for i in range(data.n) for lot in ledger.book.lots(i) if lot.shares > 1e-12
+        ],
+    }
     result.tables["corporate_actions"] = pd.DataFrame(actions, columns=ACTION_COLUMNS)
     result.tables["risk_check"] = pd.DataFrame(risk_rows, columns=RISK_COLUMNS)
     result.tables["limits_check"] = pd.DataFrame(limit_rows, columns=LIMIT_COLUMNS)

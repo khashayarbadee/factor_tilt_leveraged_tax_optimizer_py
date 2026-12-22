@@ -30,7 +30,7 @@ def capital_rate(lot, day, rates, investor, gain, st_net=0.0):
     """Tax rate on closing this lot; `st_net` is this year's net short-term gain so far."""
     if is_long_term(lot, day):
         return rates.lt
-    if investor != "lt_only":
+    if investor not in ("lt_only", "limited_gains"):
         return rates.st
     # For this investor short-term items net against each other at the short-term rate,
     # and only a net short-term loss is left to offset long-term gains.

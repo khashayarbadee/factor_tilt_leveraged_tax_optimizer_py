@@ -58,7 +58,8 @@
     "choices": [
       "cash",
       "appreciated",
-      "file"
+      "file",
+      "aged"
     ],
     "ui": {
       "group": "Run",
@@ -618,13 +619,30 @@
     "type": "string",
     "choices": [
       "full",
-      "lt_only"
+      "lt_only",
+      "limited_gains"
     ],
     "ui": {
       "group": "Taxes",
       "label": "Investor type",
       "widget": "radio",
       "order": 38
+    }
+  },
+  "tax.outside_gains_annual": {
+    "default": 0,
+    "type": "number",
+    "min": 0,
+    "max": 100,
+    "ui": {
+      "group": "Taxes",
+      "label": "Outside long-term gains a year, % of start (limited_gains investor)",
+      "widget": "slider",
+      "min": 0,
+      "max": 50,
+      "step": 1,
+      "mult": 100,
+      "order": 54
     }
   },
   "tax.aversion": {

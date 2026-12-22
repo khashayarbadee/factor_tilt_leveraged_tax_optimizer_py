@@ -264,9 +264,10 @@ def test_reinvested_tax_savings_change_after_tax_results_only(data):
 def test_lowest_cost_per_trade_raises_trading_cost(data):
     plain = run_monthly_backtest(data, TILTED).summary["pre_liquidation"]
     floor = run_monthly_backtest(data, {**TILTED, "costs": {"min_cost_bps": 30}})
-    assert floor.summary["pre_liquidation"]["trading_cost_bps_per_year"] > plain[
-        "trading_cost_bps_per_year"
-    ]
+    assert (
+        floor.summary["pre_liquidation"]["trading_cost_bps_per_year"]
+        > plain["trading_cost_bps_per_year"]
+    )
     trades = floor.trades
     assert (trades.cost_dollars >= 0.003 * trades.dollars * (1 - 1e-9)).all()
 
@@ -399,3 +400,69 @@ def test_monthly_path_scores_the_tbill_basis_exactly_and_trades_do_not_change(da
             total = sum(last[k] + sale[k] for k in SIDES if k.endswith(f"_{term}_{kind}"))
             assert total == pytest.approx(post[f"cum_{term}_{kind}"])
     assert reinvested.summary["active_exposures_mean"]["beta"] == pytest.approx(0, abs=0.06)
+
+
+def test_limited_outside_gains_carry_a_loss_forward():
+    from talsopt.dates import days_from_iso
+
+    prices = _Prices(
+        ["a"], np.array([TODAY, TODAY + 30]), np.full((2, 1), 50.0), np.zeros(1), {}, []
+    )
+    cfg = resolve_config(
+        {
+            "tax": {
+                "investor_type": "limited_gains",
+                "outside_gains_annual": 0.1,  # 100 a year on a start of 1000
+                "st_rate": 0.4,
+                "lt_rate": 0.2,
+                "wash_sale": False,
+            },
+            "run": {"initial_nav": 1000},
+        }
+    )
+    ledger = Ledger(prices, cfg, 0, {})
+    first, second = days_from_iso("2024-12-01"), days_from_iso("2025-03-01")
+    # A 150 short-term loss uses all 100 of this year's outside gains and carries 50 forward.
+    assert ledger.capital_tax_on(-150.0, False, first) == pytest.approx(-0.2 * 100)
+    # Next year: a 30 short-term gain plus the carried 50 loss leaves a 20 loss against 100 of gains.
+    assert ledger.capital_tax_on(30.0, False, second) == pytest.approx(0.2 * 80 - 0.2 * 100)
+    # Taking back 10 of the first year's loss (a wash sale) shrinks the carry, so next year pays 2 more.
+    assert ledger.capital_tax_on(10.0, False, first) == pytest.approx(0.2 * 10)
+
+
+def test_ample_outside_gains_tax_like_a_long_term_only_investor(data):
+    book = {**TILTED, "run": {"liquidate_at_end": True}}
+    only = run_monthly_backtest(data, {**book, "tax": {"investor_type": "lt_only"}})
+    ample = run_monthly_backtest(
+        data, {**book, "tax": {"investor_type": "limited_gains", "outside_gains_annual": 100}}
+    )
+    np.testing.assert_allclose(only.weights.weight_after, ample.weights.weight_after)
+    a, b = only.summary["post_liquidation"], ample.summary["post_liquidation"]
+    assert a["tax_paid_total"] == pytest.approx(b["tax_paid_total"], abs=1e-6)
+    none = run_monthly_backtest(
+        data, {**book, "tax": {"investor_type": "limited_gains", "outside_gains_annual": 0}}
+    )
+    # With no outside gains a loss can only offset the portfolio's own gains, now or later, so the
+    # capital tax paid so far is never below zero.
+    path = none.tables["monthly_path"]
+    assert ((path.capital_tax_st + path.capital_tax_lt) >= -1e-6).all()
+
+
+def test_aged_start_continues_from_an_earlier_runs_book(data):
+    from talsopt.dates import iso_from_days
+
+    switch = iso_from_days(data.dates[12])
+    zero_tilt = {"tilt": {"strength": 0}, "exposure": {"max_pos_long": 0.08}}
+    aging = run_monthly_backtest(data, {**zero_tilt, "run": {"end_date": switch}})
+    book = aging.final_book
+    assert book["date"] == switch and book["lots"]
+    aged = {**TILTED, "run": {"start_mode": "aged", "start_date": switch, "liquidate_at_end": True}}
+    result = run_monthly_backtest(data, aged, start_book=book)
+    first = result.weights[result.weights.date == switch]
+    assert first.weight_before.sum() == pytest.approx(1 - book["cash"] / book["nav"])
+    assert result.summary["post_liquidation"]["cagr_pretax"] is not None
+    with pytest.raises(ValueError, match="aged start needs start_book"):
+        run_monthly_backtest(data, aged)
+    later = {**aged, "run": {**aged["run"], "start_date": iso_from_days(data.dates[13])}}
+    with pytest.raises(ValueError, match="ended on this start date"):
+        run_monthly_backtest(data, later, start_book=book)

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .dates import iso_from_days
+from .dates import days_from_iso, iso_from_days
 from .lots import Lot, LotBook
 from .model import benchmark_weights, borrow_vector
 from .tax import effective_policy, gain_per_share, is_long_term, order_lots, rates_for
@@ -65,6 +65,9 @@ class Ledger:
         self.loss_records = []
         self.counters = Counters()
         self.st_net = {}  # calendar year -> net short-term gain, kept for lt_only investors
+        # limited_gains investor: calendar year -> [net short-term, net long-term] realized in it
+        self.year_net = {}
+        self.first_year = self.last_year = int(iso_from_days(ds.dates[first])[:4])
         mode, day = cfg["run"]["start_mode"], ds.dates[first]
         if mode == "appreciated":
             for i, dollars in enumerate(self.cash * benchmark_weights(ds, first)):
@@ -118,6 +121,8 @@ class Ledger:
 
         A wash sale that reverses an earlier loss passes it back as a gain dated at that sale.
         """
+        if self.cfg["tax"]["investor_type"] == "limited_gains":
+            return self._limited_gains_tax(gain, long_term, day)
         rates = rates_for(day, self.cfg, self.schedule)
         if long_term:
             return rates.lt * gain
@@ -131,6 +136,42 @@ class Ledger:
         before = self.st_net.get(year, 0.0)
         self.st_net[year] = before + gain
         return year_tax(before + gain) - year_tax(before)
+
+    def _limited_gains_tax(self, gain, long_term, day):
+        """Change in all years' tax from one item, for an investor with limited outside gains.
+
+        Each tax year the investor has outside long-term gains of `outside_gains_annual` times the
+        starting value. The year's items net short against short and long against long, then across;
+        a net loss offsets the outside gains, and what is left is carried forward, keeping its
+        character. The tax booked is the change in (tax with the portfolio - tax on the outside gains
+        alone), summed over every year so far, so a carried loss counts in the years it is used.
+        """
+        year = int(iso_from_days(day)[:4])
+        before = self._limited_gains_total()
+        items = self.year_net.setdefault(year, [0.0, 0.0])
+        items[1 if long_term else 0] += gain
+        if not long_term:
+            self.st_net[year] = items[0]  # the optimizer values losses as for an lt_only investor
+        self.last_year = max(self.last_year, year)
+        return self._limited_gains_total() - before
+
+    def _limited_gains_total(self):
+        outside = self.cfg["tax"]["outside_gains_annual"] * self.cfg["run"]["initial_nav"]
+        total = carry_st = carry_lt = 0.0
+        for year in range(self.first_year, self.last_year + 1):
+            rates = rates_for(days_from_iso(f"{year}-07-01"), self.cfg, self.schedule)
+            st, lt = self.year_net.get(year, (0.0, 0.0))
+            s, g = st + carry_st, lt + carry_lt + outside
+            if s >= 0 and g >= 0:
+                tax, carry_st, carry_lt = rates.st * s + rates.lt * g, 0.0, 0.0
+            elif s < 0 and g >= 0:  # a short-term loss nets against long-term gains
+                tax, carry_st, carry_lt = rates.lt * max(s + g, 0.0), min(s + g, 0.0), 0.0
+            elif s >= 0:  # a long-term loss nets against short-term gains
+                tax, carry_st, carry_lt = rates.st * max(s + g, 0.0), 0.0, min(s + g, 0.0)
+            else:
+                tax, carry_st, carry_lt = 0.0, s, g
+            total += tax - rates.lt * outside
+        return total
 
     def accrue_interest_and_borrow(self, t):
         c = self.cfg["costs"]
