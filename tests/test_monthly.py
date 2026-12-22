@@ -466,3 +466,36 @@ def test_aged_start_continues_from_an_earlier_runs_book(data):
     later = {**aged, "run": {**aged["run"], "start_date": iso_from_days(data.dates[13])}}
     with pytest.raises(ValueError, match="ended on this start date"):
         run_monthly_backtest(data, later, start_book=book)
+
+
+def test_tilt_search_near_the_lowest_risk_is_not_taken_for_the_top():
+    # A leveraged book has a floor of risk; a weak tilt adds little to it, so one doubling adds almost
+    # nothing. That must not be read as the book's most risk: each doubling adds more than the last.
+    from talsopt.monthly_backtest import search_tilt_multiplier
+
+    def evaluate(m):
+        return float(np.hypot(0.05, 0.01 * m))
+
+    m, te, warning = search_tilt_multiplier(evaluate, 0.06, 0.05)
+    assert warning == ""
+    assert te == pytest.approx(0.06, abs=1e-3)  # the calibration tolerance
+    assert m == pytest.approx(np.sqrt(0.06**2 - 0.05**2) / 0.01, rel=0.05)
+
+
+def test_tilt_search_stops_at_the_most_risk_the_book_allows():
+    from talsopt.monthly_backtest import MOST_RISK_SHARE, search_tilt_multiplier
+
+    def evaluate(m):  # rises from 1% and levels off at 4%
+        return 0.01 + 0.03 * m / (m + 0.5)
+
+    m, te, warning = search_tilt_multiplier(evaluate, 0.06, 1.0)
+    assert "unreachable" in warning
+    assert te >= MOST_RISK_SHARE * 0.04 - 2e-3
+    assert m < 64  # the tilt does not grow without end
+    # From a much weaker tilt carried from the year before, eight doublings may not reach the top;
+    # the year after starts from where this one stopped.
+    m_weak, _, warning_weak = search_tilt_multiplier(evaluate, 0.06, 0.01)
+    assert "unreachable" in warning_weak
+    assert m_weak <= 0.01 * 2**8
+    _, te_next, _ = search_tilt_multiplier(evaluate, 0.06, m_weak)
+    assert te_next >= MOST_RISK_SHARE * 0.04 - 2e-3

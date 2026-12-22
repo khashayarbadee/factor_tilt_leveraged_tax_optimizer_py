@@ -235,6 +235,15 @@ def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
             return None
         return tracking_error(probe, result.w)
 
+    return search_tilt_multiplier(evaluate, target, start)
+
+
+def search_tilt_multiplier(evaluate, target, start):
+    """Search for the tilt multiplier m whose risk evaluate(m) equals the target.
+
+    evaluate(m) gives the tracking error of the ideal portfolio for multiplier m, or None when it cannot be solved.
+    Returns (multiplier, tracking error, warning); the warning is empty when the target was met.
+    """
     unreachable = "Target tracking error is unreachable under exposure limits"
 
     def weakest_at_most(m, te):
@@ -259,7 +268,7 @@ def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
         te_hi = evaluate(hi)
     if te_hi is None:
         raise ValueError("Tilt calibration is infeasible under current constraints")
-    lo, te_lo = 0.0, None
+    lo, te_lo, rise = 0.0, None, None
     for _ in range(8):
         if te_hi >= target - CALIBRATION_TOL:
             break
@@ -268,8 +277,11 @@ def calibrate(data, model, cfg, ledger_view, schedule, t, start, backend):
         if te_hi is None:
             # A much stronger tilt cannot be solved either: this risk level is out of reach.
             return weakest_at_most(lo, te_lo)
-        if te_hi < te_lo + CALIBRATION_TOL:
-            # Doubling the tilt no longer adds risk: the book is at the most its limits allow.
+        before, rise = rise, te_hi - te_lo
+        if rise < CALIBRATION_TOL and before is not None and rise <= before:
+            # Doubling the tilt adds almost no risk, and less than the doubling before: the book is at
+            # the most its limits allow. A weak tilt near the lowest risk a book can take also adds
+            # little, but there each doubling adds more than the one before, so it is not the top.
             return weakest_at_most(lo, te_lo)
     if te_hi < target - CALIBRATION_TOL:
         return weakest_at_most(hi, te_hi)
