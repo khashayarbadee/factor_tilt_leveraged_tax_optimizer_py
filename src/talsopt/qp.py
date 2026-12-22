@@ -15,6 +15,9 @@ EXIT_PENALTY = 5.0
 # Cost per unit of tracking-error variance above the limit. Going from 6% to 6.5% costs 0.6 NAV,
 # far above any tax or alpha trade-off, so the limit binds whenever the other limits allow it.
 TE_LIMIT_PENALTY = 1000.0
+# Cost per unit of signal exposure (net weight times standard deviations of the signal) away from a
+# pinned exposure. Missing by 0.01 costs 0.1 NAV, far above any tax, cost or risk trade-off.
+EXPOSURE_PENALTY = 10.0
 
 
 @dataclass
@@ -55,6 +58,10 @@ class QpInputs:
     short_min: float = 0.0
     exit_names: np.ndarray | None = None  # holdings to sell to make room for the other book
     te_limit: float | None = None  # hard limit on predicted tracking error; None = no limit
+    # Standardized signal of each asset (zero off the index), and the active exposure to it to
+    # hold (net weight times standard deviations of the signal); None = not pinned.
+    exposure_signal: np.ndarray | None = None
+    exposure_target: float | None = None
 
     @property
     def n(self):
@@ -124,6 +131,8 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
     if backend == "osqp":
         if inp.te_limit is not None:
             raise ValueError("A tracking-error limit needs the clarabel solver")
+        if inp.exposure_target is not None:
+            raise ValueError("A pinned signal exposure needs the clarabel solver")
         from .native_qp import solve_native
 
         return solve_native(inp, signs, eps, max_iter)
@@ -190,6 +199,15 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
         variance = inp.sigma @ cp.square(y) + inp.D @ cp.square(w - inp.wb)
         constraints.append(variance <= inp.te_limit**2 + over)
         objective += TE_LIMIT_PENALTY * over
+    pinned = inp.exposure_target is not None
+    if pinned:
+        # Held at the target unless the other limits (for example the turnover limit) prevent it;
+        # then missed by as little as possible.
+        miss = cp.Variable(2, nonneg=True)
+        constraints.append(
+            inp.exposure_signal @ (w - inp.wb) + miss[0] - miss[1] == inp.exposure_target
+        )
+        objective += EXPOSURE_PENALTY * cp.sum(miss)
     if inp.fin_spread > 0:
         z = cp.Variable(nonneg=True)
         constraints.append(cp.sum(w) - z <= 1)
@@ -209,7 +227,7 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
     except cp.error.SolverError:
         return QpResult("other", solve_ms=(perf_counter() - start) * 1000)
     limited = inp.te_limit is not None
-    n_vars = 5 * n + k + L + int(inp.fin_spread > 0) + 2 * required + int(limited)
+    n_vars = 5 * n + k + L + int(inp.fin_spread > 0) + 2 * required + int(limited) + 2 * pinned
     n_rows = (
         k
         + 2 * n
@@ -219,6 +237,7 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
         + int(inp.fin_spread > 0)
         + 2 * required
         + int(limited)
+        + int(pinned)
         + n_vars
     )
     elapsed = (perf_counter() - start) * 1000

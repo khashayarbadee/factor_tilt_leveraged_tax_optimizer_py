@@ -139,6 +139,8 @@ def test_lowest_cost_per_trade_and_daily_engine_refuses_reinvested_savings():
     assert kappa.min() >= 4e-4 - 1e-12
     with pytest.raises(ValueError, match="monthly engine only"):
         run_backtest(ds, {"tax": {"savings_growth": "strategy"}})
+    with pytest.raises(ValueError, match="monthly engine only"):
+        run_backtest(ds, {"tilt": {"mode": "exposure", "exposure": 0.3}})
 
 
 def test_tracking_error_retry():

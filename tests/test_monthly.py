@@ -499,3 +499,37 @@ def test_tilt_search_stops_at_the_most_risk_the_book_allows():
     assert m_weak <= 0.01 * 2**8
     _, te_next, _ = search_tilt_multiplier(evaluate, 0.06, m_weak)
     assert te_next >= MOST_RISK_SHARE * 0.04 - 2e-3
+
+
+LONG_ONLY = {"long_max": 1.0, "short_max": 0.0, "max_pos_long": 0.08}
+
+
+@pytest.mark.parametrize("books", [{}, LONG_ONLY], ids=["130/30", "100/0"])
+def test_pinned_signal_exposure_is_held_every_month(data, books):
+    cfg = {
+        "tilt": {"mode": "exposure", "exposure": 0.3},
+        "exposure": {**TILTED["exposure"], **books},
+    }
+    summary = run_monthly_backtest(data, cfg).summary
+    assert summary["counts"]["exposure_target_missed"] == 0
+    assert summary["counts"]["failed_hold"] == 0
+    assert summary["signal_exposure_min"] >= 0.3 * 0.99 - 1e-4
+    assert summary["signal_exposure_mean"] == pytest.approx(0.3, abs=0.003)
+    assert summary["calibrated_tilt"] == 0
+
+
+def test_pinned_exposure_takes_more_risk_only_for_more_exposure(data):
+    # Long-only: in this small universe a 130/30 book's least risk is above what the tilt adds.
+    def risk(level):
+        cfg = {"tilt": {"mode": "exposure", "exposure": level}, "exposure": LONG_ONLY}
+        return run_monthly_backtest(data, cfg).summary["risk_model_check"]["predicted_te_mean"]
+
+    assert risk(0.15) < risk(0.45)
+
+
+def test_out_of_reach_exposure_is_reported_not_raised(data):
+    cfg = {"tilt": {"mode": "exposure", "exposure": 8.0}, "exposure": LONG_ONLY}
+    summary = run_monthly_backtest(data, cfg).summary
+    assert summary["counts"]["exposure_target_missed"] > 0
+    assert summary["signal_exposure_mean"] < 8
+    assert any("Pinned signal exposure not reached" in w for w in summary["warnings"])

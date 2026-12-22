@@ -82,6 +82,7 @@ The summary reports `limits_check`: the allowed values, the largest gap seen at 
 | `run.rebalance_days` | 21 is every month, 63 every third month |
 | `costs.cash_rate_annual` | ignored: the data gives each period's cash return |
 | `tilt.mode = te_target` | the tilt is reset every 12 months so a tax-free, cost-free portfolio built from cash has the target risk; the taxed portfolio that is actually held can differ |
+| `tilt.mode = exposure` | monthly engine only: no return forecast; the portfolio's active exposure to the signal (net weight times standard deviations of the signal) is held at `tilt.exposure` every month, with the least risk, cost and tax the other limits allow, and realized risk is an outcome. A month that cannot reach it (for example under the turnover limit) misses by as little as possible and is counted in `counts.exposure_target_missed`; `signal_exposure_mean` reports the exposure held (in every mode) |
 | `exposure.turnover_max` | lifted for one month, and reported, only when the other limits cannot be met without it |
 | `run.start_mode` | `cash` or `appreciated` |
 

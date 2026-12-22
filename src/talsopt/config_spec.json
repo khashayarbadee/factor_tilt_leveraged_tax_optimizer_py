@@ -134,7 +134,8 @@
     "type": "string",
     "choices": [
       "scale",
-      "te_target"
+      "te_target",
+      "exposure"
     ],
     "ui": {
       "group": "Signal and tilt",
@@ -189,6 +190,22 @@
       "step": 0.005,
       "mult": 1,
       "order": 14
+    }
+  },
+  "tilt.exposure": {
+    "default": 0,
+    "type": "number",
+    "min": 0,
+    "max": 10,
+    "ui": {
+      "group": "Signal and tilt",
+      "label": "Pinned signal exposure (tilt.mode = exposure, monthly engine)",
+      "widget": "number",
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "mult": 1,
+      "order": 14.5
     }
   },
   "risk.aversion": {

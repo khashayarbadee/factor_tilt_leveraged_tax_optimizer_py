@@ -53,8 +53,12 @@ from .wash import optimizer_flags
 PERIODS_PER_YEAR = 12
 RECALIBRATE_MONTHS = 12  # how often the tilt is reset to the tracking-error target
 CALIBRATION_TOL = 0.001  # tracking error, in decimals
+# A month misses a pinned signal exposure when it is off by more than this share of the target
+# (plus 0.0001, for a target of zero).
+EXPOSURE_TOL = 0.01
 # A share ratio is used only if ratio x new price is within this range of the stated value.
 RATIO_CHECK = (0.5, 2.0)
+EXPOSURE_MISSED = "Pinned signal exposure not reached"
 ACTION_COLUMNS = ["date", "asset_id", "event", "treatment", "shares", "value_per_share"]
 RISK_COLUMNS = ["date", "predicted_te", "active_return", "standardized"]
 LIMIT_COLUMNS = ["date", "index_beta", "portfolio_beta", "beta_gap", "largest_industry_gap"]
@@ -115,7 +119,12 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
     wb = data.weight[t, universe]
     X, variances, specific = model.for_optimizer(t, universe)
     signal = composite_signal(data, cfg, t)[universe]
-    alpha = multiplier * cfg["tilt"]["ic"] * specific * signal
+    # Pinned exposure: no return forecast; the signal is held at a set exposure with the least
+    # risk, cost and tax.
+    pinned = cfg["tilt"]["mode"] == "exposure"
+    alpha = (
+        np.zeros(len(universe)) if pinned else multiplier * cfg["tilt"]["ic"] * specific * signal
+    )
     adv = data.adv_usd[t, universe]
     kappa = (
         np.maximum(
@@ -159,7 +168,8 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
     if required:
         block_long, block_short, exit_names = book_sides(
             w0,
-            alpha,
+            # The same side rule as a tilted run: new shorts go to the lowest forecasts.
+            specific * signal if pinned else alpha,
             upper_long,
             upper_short,
             trade_cap,
@@ -206,6 +216,8 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
         short_min=e["short_max"] if required else 0.0,
         exit_names=exit_names,
         te_limit=te_limit(cfg),
+        exposure_signal=signal,
+        exposure_target=cfg["tilt"]["exposure"] if pinned else None,
     )
     return inputs, universe, kappa, q
 
@@ -570,6 +582,10 @@ def run_monthly_backtest(
     targeted = cfg["tilt"]["mode"] == "te_target"
     if targeted:
         multiplier = 1.0
+    pinned = cfg["tilt"]["mode"] == "exposure"
+    if pinned:
+        multiplier = 0.0  # no return forecast in this mode
+    signal_exposures = []
 
     reinvest = cfg["tax"]["savings_growth"] == "strategy"
     path, exposures, liquidation = [], [], None
@@ -622,6 +638,13 @@ def run_monthly_backtest(
                 )
             te = tracking_error(inp, w)
             exposures.append(model.exposures(t, universe).T @ (w - inp.wb))
+            signal_exposures.append(float(inp.exposure_signal @ (w - inp.wb)))
+            if pinned:
+                aim = cfg["tilt"]["exposure"]
+                if abs(signal_exposures[-1] - aim) > EXPOSURE_TOL * aim + 1e-4:
+                    warnings.append(
+                        f"{day}: {EXPOSURE_MISSED} ({signal_exposures[-1]:.4f} against {aim:.4f})"
+                    )
             _log_rebalance(rows, warnings, day, inp, res, w, cost, te)
             limit_rows.append(_limit_row(day, inp, w))
             # Risk check: what these holdings then did against the index over the next month.
@@ -692,6 +715,10 @@ def run_monthly_backtest(
     )
     summary["solver_backend"] = backend
     summary["counts"]["turnover_limit_lifted"] = sum(TURNOVER_LIFTED in w for w in warnings)
+    summary["counts"]["exposure_target_missed"] = sum(EXPOSURE_MISSED in w for w in warnings)
+    # Active exposure of the held portfolio to the signal, in standard deviations of the signal.
+    summary["signal_exposure_mean"] = float(np.mean(signal_exposures)) if signal_exposures else 0.0
+    summary["signal_exposure_min"] = float(np.min(signal_exposures)) if signal_exposures else 0.0
     summary["risk_model_check"] = _risk_summary(risk_rows, official, constituent, te_limit(cfg))
     summary["limits_check"] = _limit_summary(limit_rows, cfg)
     summary["corporate_actions"] = dict(sorted(Counter(a[3] for a in actions).items()))
