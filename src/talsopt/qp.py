@@ -62,6 +62,7 @@ class QpInputs:
     # hold (net weight times standard deviations of the signal); None = not pinned.
     exposure_signal: np.ndarray | None = None
     exposure_target: float | None = None
+    exposure_at_least: bool = False  # True: the target is a floor, as in a factor-exposure range
 
     @property
     def n(self):
@@ -204,9 +205,11 @@ def solve_qp(inp: QpInputs, signs=None, backend="clarabel", eps=1e-8, max_iter=2
         # Held at the target unless the other limits (for example the turnover limit) prevent it;
         # then missed by as little as possible.
         miss = cp.Variable(2, nonneg=True)
-        constraints.append(
-            inp.exposure_signal @ (w - inp.wb) + miss[0] - miss[1] == inp.exposure_target
-        )
+        held = inp.exposure_signal @ (w - inp.wb) + miss[0]
+        if inp.exposure_at_least:
+            constraints.extend([held >= inp.exposure_target, miss[1] == 0])
+        else:
+            constraints.append(held - miss[1] == inp.exposure_target)
         objective += EXPOSURE_PENALTY * cp.sum(miss)
     if inp.fin_spread > 0:
         z = cp.Variable(nonneg=True)

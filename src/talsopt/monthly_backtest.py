@@ -218,6 +218,7 @@ def build_inputs(data, model, cfg, ledger, t, nav, multiplier, from_cash, tie_br
         te_limit=te_limit(cfg),
         exposure_signal=signal,
         exposure_target=cfg["tilt"]["exposure"] if pinned else None,
+        exposure_at_least=cfg["tilt"]["exposure_bound"] == "at_least",
     )
     return inputs, universe, kappa, q
 
@@ -641,7 +642,10 @@ def run_monthly_backtest(
             signal_exposures.append(float(inp.exposure_signal @ (w - inp.wb)))
             if pinned:
                 aim = cfg["tilt"]["exposure"]
-                if abs(signal_exposures[-1] - aim) > EXPOSURE_TOL * aim + 1e-4:
+                gap = aim - signal_exposures[-1]
+                if cfg["tilt"]["exposure_bound"] == "equal":
+                    gap = abs(gap)
+                if gap > EXPOSURE_TOL * aim + 1e-4:
                     warnings.append(
                         f"{day}: {EXPOSURE_MISSED} ({signal_exposures[-1]:.4f} against {aim:.4f})"
                     )

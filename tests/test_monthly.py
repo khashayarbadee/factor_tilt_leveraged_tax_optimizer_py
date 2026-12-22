@@ -533,3 +533,14 @@ def test_out_of_reach_exposure_is_reported_not_raised(data):
     assert summary["counts"]["exposure_target_missed"] > 0
     assert summary["signal_exposure_mean"] < 8
     assert any("Pinned signal exposure not reached" in w for w in summary["warnings"])
+
+
+def test_exposure_floor_is_never_crossed_and_never_tighter_than_pinning(data):
+    def run(bound):
+        tilt = {"mode": "exposure", "exposure": 0.05, "exposure_bound": bound}
+        return run_monthly_backtest(data, {"tilt": tilt, **TILTED}).summary
+
+    floor, pinned = run("at_least"), run("equal")
+    assert floor["counts"]["exposure_target_missed"] == 0
+    assert floor["signal_exposure_min"] >= 0.05 * 0.99 - 1e-4
+    assert floor["signal_exposure_mean"] >= pinned["signal_exposure_mean"] - 1e-4

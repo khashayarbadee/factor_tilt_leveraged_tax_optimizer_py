@@ -208,6 +208,20 @@
       "order": 14.5
     }
   },
+  "tilt.exposure_bound": {
+    "default": "equal",
+    "type": "string",
+    "choices": [
+      "equal",
+      "at_least"
+    ],
+    "ui": {
+      "group": "Signal and tilt",
+      "label": "Pinned exposure: exactly, or at least",
+      "widget": "radio",
+      "order": 14.6
+    }
+  },
   "risk.aversion": {
     "default": 10,
     "type": "number",
