@@ -91,8 +91,9 @@ def wash_on_open(ledger, lot, day):
             ledger.counters.lt_loss -= loss
         else:
             ledger.counters.st_loss -= loss
+        ledger.counters.book_side(record.is_short, record.was_lt, -loss, "loss")
         tax = ledger.capital_tax_on(loss, record.was_lt, record.sale_day)
         ledger.tax_account -= tax
-        ledger.counters.capital_tax += tax
+        ledger.counters.book_capital_tax(tax, record.was_lt)
         ledger.counters.wash += loss
     ledger.loss_records[:] = [r for r in ledger.loss_records if r.shares_unmatched > 1e-10]

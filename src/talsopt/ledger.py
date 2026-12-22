@@ -1,6 +1,6 @@
 """Daily cash, tax-lot and wash-sale accounting."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -22,6 +22,21 @@ class Counters:
     dividend_tax: float = 0.0
     trading_cost: float = 0.0
     borrow_cost: float = 0.0
+    capital_tax_st: float = 0.0  # the part of capital_tax from short-term items
+    capital_tax_lt: float = 0.0  # and from long-term items
+    # Realized gains and losses (both positive) by side and holding period, e.g. "short_st_loss".
+    by_side: dict = field(default_factory=dict)
+
+    def book_side(self, short, long_term, amount, kind):
+        key = f"{'short' if short else 'long'}_{'lt' if long_term else 'st'}_{kind}"
+        self.by_side[key] = self.by_side.get(key, 0.0) + amount
+
+    def book_capital_tax(self, tax, long_term):
+        self.capital_tax += tax
+        if long_term:
+            self.capital_tax_lt += tax
+        else:
+            self.capital_tax_st += tax
 
     def values(self):
         return np.array(
@@ -140,9 +155,10 @@ class Ledger:
         self.tax_account -= tax
         self.counters.dividend_tax += tax
 
-    def realize(self, gain, long_term, day):
-        """Book a realized gain (negative for a loss) and its tax."""
+    def realize(self, gain, long_term, day, short=False):
+        """Book a realized gain (negative for a loss) and its tax; `short` names the side it came from."""
         counters = self.counters
+        counters.book_side(short, long_term, abs(gain), "gain" if gain >= 0 else "loss")
         if gain >= 0:
             if long_term:
                 counters.lt_gain += gain
@@ -154,7 +170,7 @@ class Ledger:
             counters.st_loss -= gain
         tax = self.capital_tax_on(gain, long_term, day)
         self.tax_account -= tax
-        counters.capital_tax += tax
+        counters.book_capital_tax(tax, long_term)
 
     def close_position(self, asset, quantity, t, price=None, day=None):
         """Close up to `quantity` shares, at the date's close unless a price and day are given."""
@@ -182,9 +198,11 @@ class Ledger:
             gain = gain_per_share(lot, price)
             lt = is_long_term(lot, day)
             if gain < 0:  # only the part not caught by the wash-sale rule
-                self.realize(gain * wash_on_close(self, lot, closed, -gain, day, lt), lt, day)
+                self.realize(
+                    gain * wash_on_close(self, lot, closed, -gain, day, lt), lt, day, lot.is_short
+                )
             else:
-                self.realize(gain * closed, lt, day)
+                self.realize(gain * closed, lt, day, lot.is_short)
             self.cash += (-1 if lot.is_short else 1) * price * closed
         self.book.remove_empty(asset)
 

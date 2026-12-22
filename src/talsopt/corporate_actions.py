@@ -22,14 +22,15 @@ def reduce_basis(ledger, asset, amount, day):
         excess = max(0.0, amount - lot.basis)
         lot.basis = max(0.0, lot.basis - amount)
         if excess > 0:
-            ledger.realize(excess * lot.shares, is_long_term(lot, day), day)
+            ledger.realize(excess * lot.shares, is_long_term(lot, day), day, lot.is_short)
 
 
 def capital_gain_distribution(ledger, asset, amount, day):
     """A distribution taxed as a long-term gain. The short side's payment is a short-term loss."""
     ledger.cash += ledger.book.position_shares(asset) * amount
     for lot in ledger.book.lots(asset):
-        ledger.realize((-amount if lot.is_short else amount) * lot.shares, not lot.is_short, day)
+        gain = (-amount if lot.is_short else amount) * lot.shares
+        ledger.realize(gain, not lot.is_short, day, lot.is_short)
 
 
 def cash_with_stock_kept(ledger, asset, amount, price_after, day):
@@ -42,7 +43,7 @@ def cash_with_stock_kept(ledger, asset, amount, price_after, day):
         gain = min(max(price_after + amount - lot.basis, 0.0), amount)
         lot.basis = lot.basis - amount + gain
         if gain > 0:
-            ledger.realize(gain * lot.shares, is_long_term(lot, day), day)
+            ledger.realize(gain * lot.shares, is_long_term(lot, day), day, lot.is_short)
 
 
 def _can_receive(ledger, source, target):
@@ -67,7 +68,7 @@ def spin_off(ledger, asset, child, ratio, cost_share, value, day):
     ledger.cash += ledger.book.position_shares(asset) * value
     for lot in ledger.book.lots(asset):
         gain = (value - lot.basis * cost_share) * lot.shares
-        ledger.realize(-gain if lot.is_short else gain, is_long_term(lot, day), day)
+        ledger.realize(-gain if lot.is_short else gain, is_long_term(lot, day), day, lot.is_short)
         lot.basis *= 1 - cost_share
 
 
@@ -111,7 +112,7 @@ def merger(ledger, asset, new, ratio, cash, stock_value, price, t, day):
             gain = min(max(price - lot.basis, 0.0), cash)
             lot.basis = lot.basis - cash + gain
             if gain > 0:
-                ledger.realize(gain * lot.shares, is_long_term(lot, day), day)
+                ledger.realize(gain * lot.shares, is_long_term(lot, day), day, lot.is_short)
         _exchange(ledger, asset, new, ratio)
         return "exchange_with_cash"
     # Mostly cash: the old shares are sold and the new ones count as bought at their value.

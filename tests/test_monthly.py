@@ -326,3 +326,76 @@ def test_command_line_and_missing_column(folder, tmp_path, capsys):
         frame.to_csv(tmp_path / name, index=False)
     with pytest.raises(DatasetError, match="beta"):
         load_monthly_data(tmp_path)
+
+
+def test_compounded_after_tax_basis_by_hand():
+    from talsopt.after_tax_bases import SIDES, after_tax_results
+
+    path = {
+        "nav": [100.0, 110.0, 99.0],
+        "cash_return": [0.0, 0.01, 0.01],
+        "capital_tax_st": [0.0, 2.0, -1.0],  # 2 paid in month 1, 3 saved in month 2
+        "capital_tax_lt": [0.0, 0.0, 0.0],
+        "dividend_tax": [0.0, 0.0, 0.5],
+        "trading_cost": [0.1, 0.1, 0.2],
+        "borrow_cost": [0.0, 0.05, 0.1],
+        "tax_account": [0.0, 0.0, 0.0],
+        "bench_value": [100.0, 105.0, 103.0],
+        "bench_dividend_tax": [0.0, 0.3, 0.6],
+        "bench_tax_account": [0.0, 0.0, 0.0],
+        **{k: [0.0, 0.0, 0.0] for k in SIDES},
+    }
+    sale = {"nav_before": 99.0, "nav_after": 98.9, "capital_tax": 5.0, "bench_tax": 1.0}
+    out = after_tax_results(path, sale, 100.0)
+
+    def cagr(value):  # two months = 1/6 of a year
+        return (value / 100) ** 6 - 1
+
+    wealth = 100 * (110 - 2) / 100 * (99 + 2.5) / 110
+    bench = 100 * (105 - 0.3) / 100 * (103 - 0.3) / 105
+    pre, post = out["pre"], out["post"]
+    assert pre["cagr_aftertax_compounded"] == pytest.approx(cagr(wealth))
+    assert pre["cagr_bench_aftertax_compounded"] == pytest.approx(cagr(bench))
+    assert pre["tax_alpha_compounded"] == pytest.approx(
+        cagr(wealth) - cagr(bench) - (cagr(99) - cagr(103))
+    )
+    assert post["cagr_aftertax_compounded"] == pytest.approx(cagr(wealth * (98.9 - 5) / 99))
+    assert post["cagr_bench_aftertax_compounded"] == pytest.approx(cagr(bench * (1 - 1 / 103)))
+    # Side account at the T-bill rate: -2 after month 1, then -2 * 1.01 + 2.5 = 0.48.
+    assert pre["cagr_aftertax_side_account_at_tbill"] == pytest.approx(cagr(99.48))
+    assert pre["cagr_bench_aftertax_side_account_at_tbill"] == pytest.approx(cagr(103 - 0.603))
+    assert post["cagr_aftertax_side_account_at_tbill"] == pytest.approx(cagr(98.9 + 0.48 - 5))
+    gross = 100 * 100.1 / 100 * 110.05 / 100 * 99.15 / 110
+    assert pre["cagr_pretax_gross_of_costs"] == pytest.approx(cagr(gross))
+
+
+def test_monthly_path_scores_the_tbill_basis_exactly_and_trades_do_not_change(data):
+    from talsopt.after_tax_bases import SIDES
+
+    book = {
+        "exposure": {"max_pos_long": 0.08, "long_max": 1.3, "short_max": 0.3},
+        "run": {"liquidate_at_end": True},
+    }
+    tbill = run_monthly_backtest(data, {**book, "tax": {"savings_growth": "cash"}})
+    reinvested = run_monthly_backtest(data, {**book, "tax": {"savings_growth": "strategy"}})
+    np.testing.assert_allclose(tbill.weights.weight_after, reinvested.weights.weight_after)
+    scored = reinvested.summary["after_tax_bases"]
+    for stage, name in (("pre", "pre_liquidation"), ("post", "post_liquidation")):
+        engine = tbill.summary[name]
+        assert scored[stage]["cagr_aftertax_side_account_at_tbill"] == pytest.approx(
+            engine["cagr_aftertax"], abs=1e-12
+        )
+        assert scored[stage]["cagr_bench_aftertax_side_account_at_tbill"] == pytest.approx(
+            engine["cagr_bench_aftertax"], abs=1e-12
+        )
+    # The path and the final sale hold every tax and every realized gain and loss.
+    path, sale = reinvested.tables["monthly_path"], reinvested.summary["liquidation"]
+    post = reinvested.summary["post_liquidation"]
+    last = path.iloc[-1]
+    taxes = last.capital_tax_st + last.capital_tax_lt + last.dividend_tax + sale["capital_tax"]
+    assert taxes == pytest.approx(post["tax_paid_total"])
+    for term in ("st", "lt"):
+        for kind in ("gain", "loss"):
+            total = sum(last[k] + sale[k] for k in SIDES if k.endswith(f"_{term}_{kind}"))
+            assert total == pytest.approx(post[f"cum_{term}_{kind}"])
+    assert reinvested.summary["active_exposures_mean"]["beta"] == pytest.approx(0, abs=0.06)

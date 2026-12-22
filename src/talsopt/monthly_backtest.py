@@ -12,6 +12,7 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 
+from .after_tax_bases import PATH_COLUMNS, after_tax_results, liquidation_record, path_row
 from .backtest import (
     Benchmark,
     _equity,
@@ -31,7 +32,7 @@ from .corporate_actions import (
 )
 from .dates import days_from_iso, iso_from_days
 from .execution import execute
-from .factor_risk_model import FactorRiskModel, style_scores
+from .factor_risk_model import INDUSTRIES, RISK_ONLY_NAMES, FactorRiskModel, style_scores
 from .io_csv import read_tax_schedule
 from .ledger import Ledger
 from .lots import Lot
@@ -409,6 +410,7 @@ def _benchmark_step(data, ledger, bench, p):
     reinvest = ledger.cfg["tax"]["savings_growth"] == "strategy"
     growth = float(weight @ data.total_return[p]) if reinvest else data.cash_return[p]
     bench.tax += bench.tax * growth - dividends * ledger.rates(p).div
+    bench.dividend_tax += dividends * ledger.rates(p).div
     bench.basis += dividends
     bench.value *= 1 + float(weight @ data.total_return[p])
 
@@ -539,7 +541,9 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
         multiplier = 1.0
 
     reinvest = cfg["tax"]["savings_growth"] == "strategy"
+    path, exposures, liquidation = [], [], None
     for t in range(first, stop + 1):
+        month_cash = data.cash_return[t - 1] if t > first else 0.0
         if t > first:
             nav_before, saved_before = ledger.nav(t - 1), ledger.tax_account
             advance(data, cfg, ledger, t - 1, events, actions)
@@ -586,6 +590,7 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
                     [day, data.asset_ids[universe[j]], inp.w0[j], w[j], inp.wb[j]]
                 )
             te = tracking_error(inp, w)
+            exposures.append(model.exposures(t, universe).T @ (w - inp.wb))
             _log_rebalance(rows, warnings, day, inp, res, w, cost, te)
             limit_rows.append(_limit_row(day, inp, w))
             # Risk check: what these holdings then did against the index over the next month.
@@ -598,6 +603,9 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
             constituent.append(index_return)
         max_loss = max(max_loss, ledger.counters.net_loss())
         if liquidate:
+            before = path_row(ledger, bench, iso_from_days(view.dates[t]), ledger.nav(t), month_cash)
+            path.append(before)
+            bench_owed = (bench.value - bench.basis) * ledger.rates(t).lt
             pre = compute_metrics(
                 rows["equity_curve"] + [_equity(ledger, bench, t, False)],
                 rows["trades"],
@@ -611,10 +619,18 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
             rows["trades"].extend(trades)
             bench.liquidate(ledger, t)
             max_loss = max(max_loss, ledger.counters.net_loss())
+            after = path_row(ledger, bench, before[0], ledger.nav(t), 0.0)
+            liquidation = liquidation_record(
+                before, after, before[1], ledger.nav(t), bench, bench_owed
+            )
         if rebalance or final:
             rows["tax_ledger"].append(_tax_row(ledger, t, previous))
             previous = ledger.counters.values()
         rows["equity_curve"].append(_equity(ledger, bench, t, rebalance))
+        if not liquidate:
+            path.append(
+                path_row(ledger, bench, iso_from_days(view.dates[t]), ledger.nav(t), month_cash)
+            )
         if progress:
             progress(
                 (t - first + 1) / (stop - first + 1),
@@ -646,7 +662,15 @@ def run_monthly_backtest(data, cfg, progress=None, *, backend="clarabel", tie_br
     summary["risk_model_check"] = _risk_summary(risk_rows, official, constituent, te_limit(cfg))
     summary["limits_check"] = _limit_summary(limit_rows, cfg)
     summary["corporate_actions"] = dict(sorted(Counter(a[3] for a in actions).items()))
+    monthly_path = pd.DataFrame(path, columns=PATH_COLUMNS)
+    summary["after_tax_bases"] = after_tax_results(monthly_path, liquidation, initial)
+    summary["liquidation"] = liquidation
+    names = ["beta", *(f"industry_{k + 1}" for k in range(INDUSTRIES)), *model.styles]
+    names += list(RISK_ONLY_NAMES)
+    mean = np.mean(exposures, axis=0) if exposures else np.zeros(len(names))
+    summary["active_exposures_mean"] = dict(zip(names, map(float, mean)))
     result = make_result(rows, summary)
+    result.tables["monthly_path"] = monthly_path
     result.tables["corporate_actions"] = pd.DataFrame(actions, columns=ACTION_COLUMNS)
     result.tables["risk_check"] = pd.DataFrame(risk_rows, columns=RISK_COLUMNS)
     result.tables["limits_check"] = pd.DataFrame(limit_rows, columns=LIMIT_COLUMNS)

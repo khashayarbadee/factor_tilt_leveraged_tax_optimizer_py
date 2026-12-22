@@ -47,12 +47,14 @@ class Benchmark:
     value: float
     basis: float
     tax: float = 0.0
+    dividend_tax: float = 0.0  # running total of the dividend tax it paid
 
     def step(self, ds, ledger, t):
         wb = benchmark_weights(ds, t - 1)
         rate = ledger.cfg["costs"]["cash_rate_annual"]
         dividends = self.value * float(wb @ (ds.dividend[t] / ds.close[t - 1]))
         self.tax += self.tax * rate / 252 - dividends * ledger.rates(t).div
+        self.dividend_tax += dividends * ledger.rates(t).div
         self.basis += dividends
         self.value *= float(wb @ ((ds.close[t] + ds.dividend[t]) / ds.close[t - 1]))
 
