@@ -1,6 +1,6 @@
 # Tax-aware long/short factor-tilt optimizer (Python)
 
-[![tests](https://github.com/khashayarbadee/factor_tilt_leveraged_tax_optimizer_py/actions/workflows/tests.yml/badge.svg)](https://github.com/khashayarbadee/factor_tilt_leveraged_tax_optimizer_py/actions/workflows/tests.yml)
+[![tests](https://github.com/khashayarbadee/factor_tilt_leveraged_tax_optimizer_py/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/khashayarbadee/factor_tilt_leveraged_tax_optimizer_py/actions/workflows/tests.yml)
 
 A portfolio optimizer and backtester for a taxable investor who holds an index with a factor tilt, long only or with a short book. At each rebalance it weighs the factor forecast, tracking error, trading and borrowing costs, and the tax on every lot it could sell. Between rebalances it keeps the books: cash, tax lots, dividends, borrow fees, taxes and wash sales.
 
