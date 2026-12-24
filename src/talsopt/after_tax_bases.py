@@ -11,6 +11,10 @@ ways, plus a cautious side account that earns only the T-bill rate, so one run r
     side_account_at_tbill  pre-tax value plus every tax saved or paid, carried at the T-bill rate.
     (the engine's own)     pre-tax value plus the side account at the config's rate (the summary's metrics).
 
+The compounded result after the final sale is kept for comparison only. It scales the book's own final tax up to
+the after-tax account, as if the reinvested tax savings carried the book's built-in gain. They were bought later, at
+market prices, so it overstates the final tax, most at high leverage.
+
 The trades never depend on any of this.
 """
 

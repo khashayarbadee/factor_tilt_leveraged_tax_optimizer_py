@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "talsopt"
-version = "0.1.0"
+version = "0.2.0"
 description = "Tax-aware long/short factor tilt optimizer and research backtester"
 requires-python = ">=3.12,<3.14"
 dependencies = ["numpy==2.5.5", "scipy==1.18.1", "pandas==3.1.2", "cvxpy==1.9.4", "clarabel==0.11.1", "osqp==1.1.3"]

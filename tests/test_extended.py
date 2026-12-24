@@ -7,7 +7,7 @@ from talsopt.synth import generate
 
 
 @pytest.mark.slow
-def test_i5_tax_loss_sanity():
+def test_tax_aware_runs_realize_more_net_losses():
     passes = 0
     for seed in range(1, 7):
         ds = generate("small", seed)

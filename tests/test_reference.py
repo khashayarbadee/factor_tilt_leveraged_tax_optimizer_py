@@ -1,4 +1,4 @@
-"""Independent known answers from the shared mathematical specification (A11)."""
+"""Known answers, worked out by hand or in closed form, apart from the code."""
 
 import numpy as np
 import pytest
@@ -14,7 +14,7 @@ from talsopt.synth import generate
 from talsopt.tax import Rates, is_long_term, lot_tax_rate
 
 
-def test_g1_g2_g3():
+def test_random_numbers_dates_and_made_up_data():
     rng = Xoshiro256ss(42)
     assert [rng.uniform() for _ in range(3)] == pytest.approx(
         [0.08386297105988216, 0.3789802506626686, 0.6800434110281394], rel=1e-12
@@ -95,7 +95,7 @@ def qinputs(X, D, wb, alpha, w0=None, lot_asset=(), lot_v=(), lot_T=(), tax=0.0)
 
 
 @pytest.mark.parametrize("backend", ["clarabel", "osqp"])
-def test_r1(backend):
+def test_optimal_weights_in_closed_form(backend):
     q = qinputs(
         [[1, 1, 0], [1, 0, 1], [1, 0, 1]], [0.02, 0.03, 0.04], [1 / 3] * 3, [0.02, 0, -0.02]
     )
@@ -107,7 +107,7 @@ def test_r1(backend):
 
 
 @pytest.mark.parametrize("backend", ["clarabel", "osqp"])
-def test_r5_r6(backend):
+def test_tax_aware_swap_and_short_cover_in_the_optimizer(backend):
     q = qinputs(
         [[1, 1, 0], [1, 1, 0], [1, 0, 1], [1, 0, 1]],
         [0.01] * 4,
@@ -183,7 +183,7 @@ def ledger_days(days, prices, wash=True, policy="ltfo", investor="full", deduct=
         ("ltfo", "lt_only", -952),
     ],
 )
-def test_r2(policy, investor, flow):
+def test_tax_of_a_partial_sale_by_lot_policy(policy, investor, flow):
     ledger = ledger_days([1000], [100], False, policy, investor)
     for basis, hold in [(130, 400), (90, 500), (120, 100)]:
         ledger.book.add(Lot(0, 100, False, basis, 1000 - hold, 1000 - hold, 0))
@@ -197,7 +197,7 @@ def test_r2(policy, investor, flow):
     assert ledger.book.position_shares(0) == 150
 
 
-def test_r3_r4():
+def test_holding_term_short_cover_and_dividend_tax():
     day = days_from_iso("2024-03-01")
     l = Lot(0, 100, False, 100, day, day, 0)
     assert not is_long_term(l, days_from_iso("2025-03-01"))
@@ -224,7 +224,7 @@ def test_r3_r4():
         assert ledger.tax_account == pytest.approx(tax)
 
 
-def test_w1():
+def test_wash_sale_when_bought_back_after_the_loss():
     l = ledger_days([0, 40, 50, 60], [100, 80, 85, 90])
     l.open_position(0, 100, 0)
     l.close_position(0, 100, 1)
@@ -237,7 +237,7 @@ def test_w1():
     assert (l.counters.st_loss, l.tax_account) == pytest.approx((1500, 612))
 
 
-def test_w2():
+def test_wash_sale_from_a_purchase_before_the_loss():
     l = ledger_days([0, 40, 45], [100, 90, 80], policy="fifo")
     l.open_position(0, 100, 0)
     l.open_position(0, 100, 1)
@@ -247,7 +247,7 @@ def test_w2():
     assert (l.counters.st_loss, l.tax_account, l.counters.wash) == pytest.approx((0, 0, 2000))
 
 
-def test_w3_w4():
+def test_partial_wash_sale_and_short_side_after_the_loss():
     l = ledger_days([0, 40, 50, 72], [100, 80, 85, 82])
     l.open_position(0, 100, 0)
     l.close_position(0, 100, 1)
@@ -268,6 +268,35 @@ def test_w3_w4():
     l.open_position(0, -100, 2)
     assert l.book.lots(0)[0].basis == 95
     assert (l.counters.st_loss, l.tax_account, l.counters.wash) == pytest.approx((0, 0, 2000))
+
+
+def test_wash_sale_from_a_short_opened_before_the_loss():
+    # Short 100 at $100, then 100 more at $110. Buying back the first 100 at $120 loses $2,000, but the short of five
+    # days earlier replaces it: no loss is allowed, and $20 a share comes off that short's proceeds.
+    l = ledger_days([0, 40, 45, 60], [100, 110, 120, 100], policy="fifo")
+    l.open_position(0, -100, 0)
+    l.open_position(0, -100, 1)
+    l.close_position(0, 100, 2)
+    lot = l.book.lots(0)[0]
+    assert (lot.basis, lot.acquire_day) == (90, -5)
+    assert (l.counters.st_loss, l.tax_account, l.counters.wash) == pytest.approx((0, 0, 2000))
+    # Covering the rest at $100 books the whole economic loss: 2,000 lost on the first short, 1,000 made on the second.
+    l.close_position(0, 100, 3)
+    assert (l.counters.st_loss, l.tax_account) == pytest.approx((1000, 408))
+
+
+def test_part_of_a_lot_sold_at_a_loss_within_30_days_of_its_own_purchase():
+    # 100 shares bought at $100; 40 of them sold at $80 after 20 days. The 60 shares left were bought in the same trade
+    # and do not replace the 40, so the $800 loss counts in full.
+    l = ledger_days([0, 20, 30], [100, 80, 85])
+    l.open_position(0, 100, 0)
+    l.close_position(0, 40, 1)
+    assert [(lot.shares, lot.basis) for lot in l.book.lots(0)] == [(60, 100)]
+    assert (l.counters.st_loss, l.tax_account, l.counters.wash) == pytest.approx((800, 326.4, 0))
+    # Ten shares bought ten days later do replace ten of the 40: $200 of the loss moves into their cost.
+    l.open_position(0, 10, 2)
+    assert (l.counters.st_loss, l.tax_account, l.counters.wash) == pytest.approx((600, 244.8, 200))
+    assert sorted(lot.basis for lot in l.book.lots(0)) == pytest.approx([100, 105])
 
 
 @pytest.mark.parametrize("day,expected", [(70, 0), (71, 2000)])

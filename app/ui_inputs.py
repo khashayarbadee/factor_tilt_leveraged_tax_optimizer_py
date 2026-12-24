@@ -70,7 +70,8 @@ def _widget(key, rule, ds):
     if key == "solver.eps":
         kwargs["format"] = "%.10f"
     shown = method(label, min_value=lo, max_value=hi, value=shown, step=step, **kwargs)
-    return int(shown) if rule["type"] == "integer" else shown / mult
+    # Rounded so that 23.8% is 0.238 exactly, as in a settings file.
+    return int(shown) if rule["type"] == "integer" else round(shown / mult, 12)
 
 
 def sidebar_config(ds):
