@@ -179,7 +179,7 @@ $$
 y^\mathsf{T}\Sigma y+\sum_iD_i(w_i-w_{b,i})^2\le\overline{TE}^2+o,\qquad o\ge0,
 $$
 
-where the excess $o$ has a large cost, so the limit gives way, by as little as possible, only when no portfolio inside it meets the other limits. This is a quadratic constraint. It needs the Clarabel solver of the Python project; OSQP refuses the setting.
+where the excess $o$ has a large cost, so the limit gives way, by as little as possible, only when no portfolio inside it meets the other limits. This is a quadratic constraint, which this project gives to its default solver, Clarabel, as it is; with `--backend osqp` it refuses the setting. The C++ project solves it with OSQP and a price on risk ([how](https://github.com/khashayarbadee/factor_tilt_leveraged_tax_optimizer/blob/main/docs/model.md#4-calibration-and-tracking-error)).
 
 ## 5. Daily accounting and outcomes
 

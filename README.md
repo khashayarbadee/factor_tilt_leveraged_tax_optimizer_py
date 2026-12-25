@@ -19,7 +19,7 @@ The picture shows made-up data. This repository holds no market data.
 - Tax-aware and tax-blind runs of the same case, starts from cash or from an appreciated portfolio, and an optional final sale.
 - Two engines. The **daily** engine runs a fixed list of stocks. The **monthly** engine runs an index whose members change, with mergers, spin-offs, delistings and a factor risk model that uses only past data.
 
-There is a [C++ version](https://github.com/khashayarbadee/factor_tilt_leveraged_tax_optimizer) with the same settings, files and rules.
+There is a [C++ version](https://github.com/khashayarbadee/factor_tilt_leveraged_tax_optimizer) with the same settings, files and rules. From the same portfolio both give the same answer ([how this was checked](docs/cross_check.md)).
 
 ## Install
 
@@ -84,7 +84,7 @@ print(result.summary["after_tax_bases"]["pre"]["tax_alpha_compounded"])
 
 ## Solvers
 
-Clarabel, through CVXPY, is the default and supports every setting. `--backend osqp` solves the same problem with OSQP, built the same way as in the C++ project. OSQP cannot take the hard tracking-error limit or the pinned signal exposure.
+Clarabel, through CVXPY, is the default and supports every setting. `--backend osqp` solves the same problem with OSQP, for comparisons. It refuses the hard tracking-error limit and the pinned signal exposure, and it does not settle on about 1 rebalance problem in 400. The C++ project solves with OSQP too, but takes both settings and solves the hard cases again at a slower pace.
 
 ## Guides
 

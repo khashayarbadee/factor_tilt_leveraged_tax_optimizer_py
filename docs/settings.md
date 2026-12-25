@@ -2,7 +2,7 @@
 
 Every setting, its default and what it does. A run uses the defaults, then the JSON file given with `--config`, then each `--set section.key=value`. Unknown keys and values outside the allowed range are refused. Rates, weights and returns are decimals (0.05 is 5%). The same list drives both the Python and the C++ project.
 
-"Monthly" marks settings that only the [monthly engine](monthly_engine.md) accepts. "Clarabel" marks settings that need the Clarabel solver, which only the Python project has; with OSQP both projects refuse them.
+"Monthly" marks settings that only the [monthly engine](monthly_engine.md) accepts. "Clarabel" marks settings that need the default solver, Clarabel: with `--backend osqp` this project refuses them. The C++ project accepts them.
 
 ## Run
 
